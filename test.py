@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory() as d:
  for _ in range(250000):
   prng.extend(x.to_bytes(4,'little')); x^=(x<<13)&0xffffffff; x^=x>>17; x^=(x<<5)&0xffffffff
  for kind,data in [(4,b'\xff'*1000000),(5,bytes(range(256))*3906),(6,b'hello'*200000),(7,bytes(prng)),(7,bytes(prng[:-1]))]:
-  f.write_bytes(data); run(enc,f,12,'--file',seed,'--codec','procedural'); raw=seed.read_bytes(); assert raw[:4]==b'RNG\x08'; j=4
+  f.write_bytes(data); run(enc,f,12,'--file',seed,'--codec','procedural'); raw=seed.read_bytes(); assert raw[:4]==b'RNG\x09'; j=4
   def var():
    global j
    v=0; shift=0

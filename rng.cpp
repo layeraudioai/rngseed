@@ -34,8 +34,8 @@ uint32_t crc(uint32_t c,const char* p,size_t n){static const auto t=[](){array<u
 void putcrc(ostream& o,uint32_t c){for(int j=0;j<4;j++)o.put(char(c>>(8*j)));if(!o)fail("Write failed");}
 uint32_t getcrc(istream& i){uint32_t c=0;for(int j=0;j<4;j++){int x=i.get();if(x<0)fail("Missing checksum");c|=uint32_t(x)<<(8*j);}return c;}
 const string alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-void encode(istream& i,ostream& o){o<<"R8.";unsigned v=0;int bits=0;char x;while(i.get(x)){v=(v<<8)|static_cast<unsigned char>(x);bits+=8;while(bits>=6){bits-=6;o.put(alphabet[(v>>bits)&63]);}}if(!i.eof())fail("Read failed");if(bits)o.put(alphabet[(v<<(6-bits))&63]);o.put('\n');if(!o)fail("Write failed");}
-string decode(const string& s){if(s.substr(0,3)!="R1."&&s.substr(0,3)!="R2."&&s.substr(0,3)!="R3."&&s.substr(0,3)!="R4."&&s.substr(0,3)!="R5."&&s.substr(0,3)!="R6."&&s.substr(0,3)!="R7."&&s.substr(0,3)!="R8.")fail("Invalid seed prefix");string b;unsigned v=0;int bits=0;for(size_t j=3;j<s.size();j++){auto k=alphabet.find(s[j]);if(k==string::npos)fail("Invalid seed character");v=(v<<6)|unsigned(k);bits+=6;if(bits>=8){bits-=8;b+=char(v>>bits);}}if(bits==6||(bits&&(v&((1u<<bits)-1))))fail("Invalid seed padding");return b;}
+void encode(istream& i,ostream& o){o<<"R9.";unsigned v=0;int bits=0;char x;while(i.get(x)){v=(v<<8)|static_cast<unsigned char>(x);bits+=8;while(bits>=6){bits-=6;o.put(alphabet[(v>>bits)&63]);}}if(!i.eof())fail("Read failed");if(bits)o.put(alphabet[(v<<(6-bits))&63]);o.put('\n');if(!o)fail("Write failed");}
+string decode(const string& s){if(s.substr(0,3)!="R1."&&s.substr(0,3)!="R2."&&s.substr(0,3)!="R3."&&s.substr(0,3)!="R4."&&s.substr(0,3)!="R5."&&s.substr(0,3)!="R6."&&s.substr(0,3)!="R7."&&s.substr(0,3)!="R8."&&s.substr(0,3)!="R9.")fail("Invalid seed prefix");string b;unsigned v=0;int bits=0;for(size_t j=3;j<s.size();j++){auto k=alphabet.find(s[j]);if(k==string::npos)fail("Invalid seed character");v=(v<<6)|unsigned(k);bits+=6;if(bits>=8){bits-=8;b+=char(v>>bits);}}if(bits==6||(bits&&(v&((1u<<bits)-1))))fail("Invalid seed padding");return b;}
 // Stage output in a private directory on the destination filesystem. Publish via hard link, which cannot replace an existing file.
 struct Stage{fs::path dir,path;Stage(fs::path parent){if(parent.empty())parent=".";random_device r;for(int j=0;j<100;j++){auto candidate=parent/(".rngseed-tmp-"+to_string(r())+"-"+to_string(r()));if(fs::create_directory(candidate)){dir=candidate;path=dir/"data";return;}}fail("Cannot create staging directory");}~Stage(){error_code e;fs::remove_all(dir,e);}void publish(const fs::path& dest){
 #ifdef _WIN32
@@ -62,8 +62,16 @@ template<class F> void procedural(const B& src,int n,B& tmp,const F& consider,in
 struct Options { unsigned threads= max(1u,min(4u,thread::hardware_concurrency())); uint64_t memory=1024; bool progress=false; };
 unsigned workers(const Options& opt,uint64_t per){if(opt.memory<per)fail("Memory budget too low for selected codec/level");return unsigned(min<uint64_t>(opt.threads,opt.memory/per));}
 struct Progress {bool enabled; uint64_t total,done=0; chrono::steady_clock::time_point start=chrono::steady_clock::now(),last=start; void add(size_t n){done+=n;auto now=chrono::steady_clock::now();if(!enabled||(done!=total&&now-last<chrono::seconds(1)))return;last=now;double sec=max(0.001,chrono::duration<double>(now-start).count()),rate=done/sec;cerr<<fixed<<setprecision(1)<<"Progress "<<(total?100.0*done/total:100.0)<<"% | "<<rate/1048576<<" MiB/s | ETA "<<(rate?(total-done)/rate:0)<<" s\n";}};
+// Reversible byte-plane transform, optionally delta-coded within each plane.
+B transform(const B& src,unsigned stride,bool delta,bool inverse){
+ B out(src.size());size_t k=0;
+ for(unsigned lane=0;lane<stride;++lane){unsigned prev=0;for(size_t j=lane;j<src.size();j+=stride){
+  if(inverse){unsigned v=ubyte(src[k++]);if(delta)v=(v+prev)&255;out[j]=char(v);prev=v;}
+  else{unsigned v=ubyte(src[j]);out[k++]=char(delta?(v-prev)&255:v);prev=v;}
+ }}return out;
+}
 struct Block {unsigned kind; B data; size_t original;};
-Block compress_block(B src,int level,const string& codec){int n=int(src.size());B tmp(max({size_t(LZ4_compressBound(CHUNK)),ZSTD_compressBound(CHUNK),lzma_stream_buffer_bound(CHUNK)})),best(n);
+Block compress_block(B src,int level,const string& codec){int effort=level;level=min(level,12);int n=int(src.size());B tmp(max({size_t(LZ4_compressBound(CHUNK)),ZSTD_compressBound(CHUNK),lzma_stream_buffer_bound(CHUNK)})),best(n);
  size_t zbest=n;unsigned kind=0;
  auto consider=[&](size_t z,unsigned k){if(z>0&&z<zbest){copy_n(tmp.data(),z,best.data());zbest=z;kind=k;}};
  if(level&&(codec=="auto"||codec=="procedural"))procedural(src,n,tmp,consider,level);
@@ -74,6 +82,22 @@ Block compress_block(B src,int level,const string& codec){int n=int(src.size());
  if(zbest>1&&level&&(codec=="auto"||codec=="lzma2")){
  size_t z=0;uint32_t preset=uint32_t((level-1)*9/11);auto r=lzma_easy_buffer_encode(preset,LZMA_CHECK_NONE,nullptr,reinterpret_cast<const uint8_t*>(src.data()),n,reinterpret_cast<uint8_t*>(tmp.data()),&z,tmp.size());if(r!=LZMA_OK)fail("LZMA2 encode failed");consider(z,3);}
  if(level&&zbest>12&&(codec=="auto"||codec=="procedural"||codec=="hybrid")){auto h=hybrid(src,n,level); if(level>=6){auto alt=hybrid(src,n,level,true);if(alt.size()<h.size())h=move(alt);}if(h.size()<zbest){copy(h.begin(),h.end(),tmp.begin());consider(h.size(),8);}}
+ // Extra lossless candidates; retain the smallest representation only.
+ if(effort>=13 && zbest>1 && (codec=="auto"||codec=="zstd")){
+  for(int l=20;l<=min(22,20+(effort-13)/2);++l){auto z=ZSTD_compress(tmp.data(),tmp.size(),src.data(),n,l);if(!ZSTD_isError(z))consider(z,2);}
+ }
+ if(effort>=16 && zbest>1 && (codec=="auto"||codec=="lzma2")){
+  size_t z=0;auto r=lzma_easy_buffer_encode(9|LZMA_PRESET_EXTREME,LZMA_CHECK_NONE,nullptr,reinterpret_cast<const uint8_t*>(src.data()),n,reinterpret_cast<uint8_t*>(tmp.data()),&z,tmp.size());if(r==LZMA_OK)consider(z,3);
+ }
+ if(effort>=13&&zbest>16&&codec=="auto"){
+  for(unsigned stride:{1u,2u,3u,4u,8u,16u})for(bool delta:{false,true}){
+   if(stride==1&&!delta)continue;
+   if(effort<16&&stride>4)continue;
+   auto t=transform(src,stride,delta,false);
+   auto z=ZSTD_compress(tmp.data()+2,tmp.size()-2,t.data(),t.size(),effort>=19?19:9);
+   if(!ZSTD_isError(z)){tmp[0]=char(stride);tmp[1]=char(delta);consider(z+2,11);}
+  }
+ }
  if(kind){best.resize(zbest);return {kind,move(best),size_t(n)};}return {0,move(src),size_t(n)};
 }
 // Partial matches against the immediately preceding block. Exact verification is mandatory.
@@ -98,20 +122,21 @@ B unpartial(const B& payload,const B& prev,size_t n){
  return out;
 }
 void pack(istream& i,ostream& o,const string& name,uint64_t total,int level,const string& codec,const Options& opt){
- write(o,"RNG\10",4);put(o,name.size());write(o,name.data(),name.size());put(o,total);
- uint64_t per=64;if(level&&(codec=="auto"||codec=="lzma2")){auto mem=lzma_easy_encoder_memusage(uint32_t((level-1)*9/11));per=max(per,64+(mem+1048575)/1048576);}if(level&&(codec=="auto"||codec=="zstd"))per=max<uint64_t>(per,128);
+ write(o,"RNG\11",4);put(o,name.size());write(o,name.data(),name.size());put(o,total);
+ uint64_t per=64;if(level&&(codec=="auto"||codec=="lzma2")){auto mem=lzma_easy_encoder_memusage(uint32_t((min(level,12)-1)*9/11));per=max(per,64+(mem+1048575)/1048576);}if(level&&(codec=="auto"||codec=="zstd"))per=max<uint64_t>(per,level>=13?768:128);
  unsigned count=workers(opt,per+32);cerr<<"Encoding workers: "<<count<<" (estimated "<<per<<" MiB/worker)\n";
  deque<future<Block>> q; deque<pair<uint64_t,B>> history; uint64_t index=0;uint32_t c=~0u;Progress progress{opt.progress,total};
  auto drain=[&]{auto b=q.front().get();q.pop_front();put(o,uint64_t(b.data.size())*16+b.kind);write(o,b.data.data(),b.data.size());progress.add(b.original);};
  while(total){size_t n=min<uint64_t>(CHUNK,total);B src(n);read(i,src.data(),n);c=crc(c,src.data(),n);uint64_t distance=0; if(level&&codec=="auto"){for(auto it=history.rbegin();it!=history.rend();++it){if(it->second==src){distance=index-it->first;break;}}} B patch;if(!distance&&level>=6&&codec=="auto"&&!history.empty())patch=partial(src,history.back().second); if(level&&codec=="auto"){history.emplace_back(index,src);if(history.size()>8)history.pop_front();} ++index; if(distance){q.push_back(async(launch::deferred,[distance,n]{return Block{9,B{char(distance)},n};}));}else{q.push_back(async(count==1?launch::deferred:launch::async,[src=move(src),patch=move(patch),level,codec]() mutable {auto b=compress_block(move(src),level,codec);if(!patch.empty()&&patch.size()<b.data.size())return Block{10,move(patch),b.original};return b;}));}total-=n;if(q.size()>=count)drain();}while(!q.empty())drain();if(i.peek()!=EOF||i.bad())fail("Input changed or read failed");putcrc(o,~c);
 }
 struct Header{string name;uint64_t total;int version;uint32_t expected;};
-Header header(istream& i){char m[4];read(i,m,4);if(string(m,3)!="RNG"||(m[3]!=1&&m[3]!=2&&m[3]!=3&&m[3]!=4&&m[3]!=5&&m[3]!=6&&m[3]!=7&&m[3]!=8))fail("Unknown seed format");auto k=get(i);if(!k||k>4096)fail("Invalid filename");string name(size_t(k),'\0');read(i,name.data(),name.size());if(name=="."||name==".."||name.find_first_of("/\\:")!=string::npos||name.find('\0')!=string::npos)fail("Unsafe filename");auto n=get(i);return {name,n,m[3],m[3]==1?getcrc(i):0};}
+Header header(istream& i){char m[4];read(i,m,4);if(string(m,3)!="RNG"||(m[3]!=1&&m[3]!=2&&m[3]!=3&&m[3]!=4&&m[3]!=5&&m[3]!=6&&m[3]!=7&&m[3]!=8&&m[3]!=9))fail("Unknown seed format");auto k=get(i);if(!k||k>4096)fail("Invalid filename");string name(size_t(k),'\0');read(i,name.data(),name.size());if(name=="."||name==".."||name.find_first_of("/\\:")!=string::npos||name.find('\0')!=string::npos)fail("Unsafe filename");auto n=get(i);return {name,n,m[3],m[3]==1?getcrc(i):0};}
 B decompress_block(B src,unsigned kind,int n){size_t z=src.size();B dst(n);const char* p=src.data();
  if(kind==1){if(LZ4_decompress_safe(src.data(),dst.data(),int(z),n)!=n)fail("Invalid LZ4 block");p=dst.data();}
  else if(kind==2){auto frame=ZSTD_findFrameCompressedSize(src.data(),z);if(ZSTD_isError(frame)||frame!=z)fail("Invalid Zstd frame");auto ctx=ZSTD_createDCtx();if(!ctx)fail("Cannot allocate Zstd decoder");auto r=ZSTD_DCtx_setParameter(ctx,ZSTD_d_windowLogMax,24);if(!ZSTD_isError(r))r=ZSTD_decompressDCtx(ctx,dst.data(),n,src.data(),z);ZSTD_freeDCtx(ctx);if(ZSTD_isError(r)||r!=size_t(n))fail("Invalid Zstd block");p=dst.data();}
  else if(kind==3){uint64_t limit=128ull*1024*1024;size_t inpos=0,outpos=0;auto r=lzma_stream_buffer_decode(&limit,0,nullptr,reinterpret_cast<const uint8_t*>(src.data()),&inpos,z,reinterpret_cast<uint8_t*>(dst.data()),&outpos,n);if(r!=LZMA_OK||inpos!=z||outpos!=size_t(n))fail("Invalid LZMA2 block");p=dst.data();}
  else if(kind==8){unhybrid(src,z,dst,n);p=dst.data();}
+ else if(kind==11){if(z<3||ubyte(src[0])<1||ubyte(src[0])>16||ubyte(src[1])>1)fail("Invalid transform");unsigned stride=ubyte(src[0]);bool delta=src[1]!=0;B payload(src.begin()+2,src.end());return transform(decompress_block(move(payload),2,n),stride,delta,true);}
  else if(kind>8)fail("Unknown codec");
  else if(kind>=4){
  if((kind==4&&z!=1)||(kind==5&&z!=2)||(kind==6&&z>=uint64_t(n))||(kind==7&&z!=4))fail("Invalid procedural block");
@@ -122,13 +147,13 @@ B decompress_block(B src,unsigned kind,int n){size_t z=src.size();B dst(n);const
  }
  return p==src.data()?move(src):move(dst);}
 void unpack(istream& i,ostream& o,Header h,const Options& opt){uint32_t c=~0u;auto left=h.total;unsigned count=workers(opt,h.version>=7?192:160);cerr<<"Decoding workers: "<<count<<"\n";deque<future<B>> q;deque<B> history;Progress progress{opt.progress,h.total};auto drain=[&]{auto b=q.front().get();q.pop_front();c=crc(c,b.data(),b.size());write(o,b.data(),b.size());progress.add(b.size());if(h.version>=7){history.push_back(move(b));if(history.size()>8)history.pop_front();}};
- while(left){auto base=h.version>=5?16:h.version==4?8:h.version==3?4:2;auto tag=get(i),z=tag/base;unsigned kind=unsigned(tag%base);int n=int(min<uint64_t>(CHUNK,left));if(!z||z>CHUNK)fail("Invalid block");B src(z);read(i,src.data(),size_t(z));if(kind==10&&h.version>=8){while(!q.empty())drain();if(history.empty())fail("Missing partial history");auto b=unpartial(src,history.back(),n);q.push_back(async(launch::deferred,[b=move(b)]() mutable{return move(b);}));}else if(kind==9&&h.version>=7){while(!q.empty())drain();if(z!=1||ubyte(src[0])==0||ubyte(src[0])>history.size())fail("Invalid block reference");B copy=history[history.size()-ubyte(src[0])];if(copy.size()!=size_t(n))fail("Invalid reference length");q.push_back(async(launch::deferred,[b=move(copy)]() mutable{return move(b);}));}else{q.push_back(async(count==1?launch::deferred:launch::async,decompress_block,move(src),kind,n));}left-=n;if(q.size()>=count)drain();}while(!q.empty())drain();if(h.version>=2)h.expected=getcrc(i);if(i.peek()!=EOF||i.bad()||~c!=h.expected)fail("Seed integrity check failed");}
-int run(vector<string> a){try{Options opt; bool ht=false,hm=false; for(size_t j=1;j<a.size();){if(a[j]=="--progress"){opt.progress=true;a.erase(a.begin()+j);continue;}if(a[j]=="--threads"||a[j]=="--memory"){bool t=a[j]=="--threads";if(j+1>=a.size()||(t?ht:hm))fail("Missing or duplicate resource option");size_t k;auto v=stoull(a[j+1],&k);if(k!=a[j+1].size()||!v||v>(t?256:1048576))fail("Invalid resource option");if(t){opt.threads=unsigned(v);ht=true;}else{opt.memory=v;hm=true;}a.erase(a.begin()+j,a.begin()+j+2);continue;}++j;}size_t argc=a.size();if(argc==2&&(a[1]=="--version")){cout<<"RNGSeed 2.0\n";return 0;}
+ while(left){auto base=h.version>=5?16:h.version==4?8:h.version==3?4:2;auto tag=get(i),z=tag/base;unsigned kind=unsigned(tag%base);int n=int(min<uint64_t>(CHUNK,left));if(!z||z>CHUNK)fail("Invalid block");if(kind==11&&h.version<9)fail("Invalid transform version");B src(z);read(i,src.data(),size_t(z));if(kind==10&&h.version>=8){while(!q.empty())drain();if(history.empty())fail("Missing partial history");auto b=unpartial(src,history.back(),n);q.push_back(async(launch::deferred,[b=move(b)]() mutable{return move(b);}));}else if(kind==9&&h.version>=7){while(!q.empty())drain();if(z!=1||ubyte(src[0])==0||ubyte(src[0])>history.size())fail("Invalid block reference");B copy=history[history.size()-ubyte(src[0])];if(copy.size()!=size_t(n))fail("Invalid reference length");q.push_back(async(launch::deferred,[b=move(copy)]() mutable{return move(b);}));}else{q.push_back(async(count==1?launch::deferred:launch::async,decompress_block,move(src),kind,n));}left-=n;if(q.size()>=count)drain();}while(!q.empty())drain();if(h.version>=2)h.expected=getcrc(i);if(i.peek()!=EOF||i.bad()||~c!=h.expected)fail("Seed integrity check failed");}
+int run(vector<string> a){try{Options opt; bool ht=false,hm=false; for(size_t j=1;j<a.size();){if(a[j]=="--progress"){opt.progress=true;a.erase(a.begin()+j);continue;}if(a[j]=="--threads"||a[j]=="--memory"){bool t=a[j]=="--threads";if(j+1>=a.size()||(t?ht:hm))fail("Missing or duplicate resource option");size_t k;auto v=stoull(a[j+1],&k);if(k!=a[j+1].size()||!v||v>(t?256:1048576))fail("Invalid resource option");if(t){opt.threads=unsigned(v);ht=true;}else{opt.memory=v;hm=true;}a.erase(a.begin()+j,a.begin()+j+2);continue;}++j;}size_t argc=a.size();if(argc==2&&(a[1]=="--version")){cout<<"RNGSeed 2.2\n";return 0;}
 #ifdef ENCODER
 if (argc<3) {
     fail("Usage: rngenc FILE LEVEL [--file SEEDFILE] [--codec auto|lz4|zstd|lzma2|raw|procedural|hybrid]");
 }
-size_t pos;int level=stoi(a[2],&pos);if(pos!=a[2].size()||level<0||level>12)fail("Level must be 0..12");string codec="auto";fs::path dest;bool hasfile=false,hascodec=false;for(size_t j=3;j<argc;j+=2){if(j+1>=argc)fail("Missing option value");if(a[j]=="--file"&&!hasfile){dest=fs::u8path(a[j+1]);hasfile=true;}else if(a[j]=="--codec"&&!hascodec){codec=a[j+1];hascodec=true;}else fail("Unknown or duplicate option");}if(codec!="auto"&&codec!="lz4"&&codec!="zstd"&&codec!="lzma2"&&codec!="raw"&&codec!="procedural"&&codec!="hybrid")fail("Unknown codec");auto input=fs::u8path(a[1]);auto total=fs::file_size(input);ifstream i(input,ios::binary);if(!i)fail("Cannot open input");Stage s(hasfile?dest.parent_path():fs::temp_directory_path());ofstream o(s.path,ios::binary);pack(i,o,input.filename().u8string(),total,level,codec,opt);o.close();if(!o)fail("Write failed");auto size=fs::file_size(s.path);if(hasfile)s.publish(dest);else{ifstream b(s.path,ios::binary);encode(b,cout);}cerr<<total<<" original bytes; "<<size<<" binary seed bytes\n";
+size_t pos;int level=stoi(a[2],&pos);if(pos!=a[2].size()||level<0||level>20)fail("Level must be 0..20");string codec="auto";fs::path dest;bool hasfile=false,hascodec=false;for(size_t j=3;j<argc;j+=2){if(j+1>=argc)fail("Missing option value");if(a[j]=="--file"&&!hasfile){dest=fs::u8path(a[j+1]);hasfile=true;}else if(a[j]=="--codec"&&!hascodec){codec=a[j+1];hascodec=true;}else fail("Unknown or duplicate option");}if(codec!="auto"&&codec!="lz4"&&codec!="zstd"&&codec!="lzma2"&&codec!="raw"&&codec!="procedural"&&codec!="hybrid")fail("Unknown codec");auto input=fs::u8path(a[1]);auto total=fs::file_size(input);ifstream i(input,ios::binary);if(!i)fail("Cannot open input");Stage s(hasfile?dest.parent_path():fs::temp_directory_path());ofstream o(s.path,ios::binary);pack(i,o,input.filename().u8string(),total,level,codec,opt);o.close();if(!o)fail("Write failed");auto size=fs::file_size(s.path);if(hasfile)s.publish(dest);else{ifstream b(s.path,ios::binary);encode(b,cout);}cerr<<total<<" original bytes; "<<size<<" binary seed bytes\n";if(total)cerr<<fixed<<setprecision(2)<<"Size reduction: "<<100.0*(1.0-double(size)/double(total))<<"%\n";
 #else
 if (argc<2) {
     fail("Usage: rnggen SEED | --file SEEDFILE [--output FILE]");
