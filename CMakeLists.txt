@@ -1,5 +1,5 @@
-cmake_minimum_required(VERSION 3.16)
-project(rngseed VERSION 3.0 LANGUAGES CXX)
+cmake_minimum_required(VERSION 3.26)
+project(rngseed VERSION 3.2 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 if(NOT MSVC)
  set(CMAKE_CXX_FLAGS "-O6 -Wall --static -s")
