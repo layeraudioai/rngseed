@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory() as d:
  for _ in range(250000):
   prng.extend(x.to_bytes(4,'little')); x^=(x<<13)&0xffffffff; x^=x>>17; x^=(x<<5)&0xffffffff
  for kind,data in [(4,b'\xff'*1000000),(5,bytes(range(256))*3906),(6,b'hello'*200000),(7,bytes(prng)),(7,bytes(prng[:-1]))]:
-  f.write_bytes(data); run(enc,f,12,'--file',seed,'--codec','procedural'); raw=seed.read_bytes(); assert raw[:4]==b'RNG\x0c'; j=4
+  f.write_bytes(data); run(enc,f,12,'--file',seed,'--codec','procedural'); raw=seed.read_bytes(); assert raw[:4]==b'RNG\x0e'; j=4
   def var():
    global j
    v=0; shift=0
@@ -76,7 +76,7 @@ with tempfile.TemporaryDirectory() as d:
 with tempfile.TemporaryDirectory() as d:
  p=pathlib.Path(d); f=p/'sample.bin'; seed=p/'sample.rngseed'; f.write_bytes(b'hello'*1000)
  run(enc,f,12,'--file',seed)
- assert b'RNG v8' in run(gen,'--inspect','--file',seed)
+ assert b'RNG v14' in run(gen,'--inspect','--file',seed)
  assert b'5000' in run(gen,'--inspect','--file',seed)
  assert b'verified' in run(gen,'--verify','--file',seed)
  run(gen,'--file',seed,'--output',f,ok=False); assert f.read_bytes()==b'hello'*1000
