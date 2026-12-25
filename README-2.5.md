@@ -1,0 +1,2 @@
+# RNGSeed 2.5
+Adds codec 14: adaptive binary arithmetic coding with a fixed weighted mixture of order-0, order-1 and hashed order-2 bit contexts. AUTO tries it at levels 16–20; --codec context at those levels compares it against raw. Below 16 that explicit codec falls back to raw. RNG v12 / RC. printable prefix; prior formats remain accepted. Static flags and GUI Makefile retained. Windows build not tested.

@@ -17,14 +17,14 @@ with tempfile.TemporaryDirectory() as d:
  for _ in range(250000):
   prng.extend(x.to_bytes(4,'little')); x^=(x<<13)&0xffffffff; x^=x>>17; x^=(x<<5)&0xffffffff
  for kind,data in [(4,b'\xff'*1000000),(5,bytes(range(256))*3906),(6,b'hello'*200000),(7,bytes(prng)),(7,bytes(prng[:-1]))]:
-  f.write_bytes(data); run(enc,f,12,'--file',seed,'--codec','procedural'); raw=seed.read_bytes(); assert raw[:4]==b'RNG\x09'; j=4
+  f.write_bytes(data); run(enc,f,12,'--file',seed,'--codec','procedural'); raw=seed.read_bytes(); assert raw[:4]==b'RNG\x0c'; j=4
   def var():
    global j
    v=0; shift=0
    while True:
     c=raw[j]; j+=1; v|=(c&127)<<shift; shift+=7
     if c<128:return v
-  k=var(); j+=k; assert var()==len(data); assert var()%16==kind
+  k=var(); j+=k; assert var()==len(data); assert var()==len(data); assert var()%16==kind
   run(gen,'--file',seed,'--output',out); assert out.read_bytes()==data; print('procedural',kind,len(data),len(raw)); out.unlink(); seed.unlink()
  print('5 procedural round trips passed')
 with tempfile.TemporaryDirectory() as d:
