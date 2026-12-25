@@ -1,2 +1,0 @@
-# RNGSeed 2.2
-AUTO levels 13–20 now compare reversible byte-plane shuffling and per-plane delta coding followed by Zstandard against existing candidates. Strides 1,2,3,4,8,16 are considered (8 and 16 at level 16+). New block kind 11 stores stride and delta flag followed by Zstandard data. RNG v9 / R9. seeds require the new decoder; older formats remain readable. CRC32 is retained. No new dependencies. Windows GUI and Makefile.gui retained, static flags unchanged. Specialized MP3/PNG/ZIP parsing and adaptive chunks are not implemented.
