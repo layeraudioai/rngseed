@@ -1,0 +1,4 @@
+# RNGSeed 2.0
+Build with the existing dependencies and CMake instructions in README.md (historical 1.9 documentation). On Windows the build also produces rngseed.exe, a native Win32 frontend. Keep all three executables together. GUI supports file browsing, dropping an input file, level and codec selection, encode, restore, verify and inspect. It launches companion programs in a separate console; progress and diagnostics are displayed there. Output must not already exist. GUI has not been compiled or tested on Windows in this environment.
+Both CLI programs accept --version and print RNGSeed 2.0. GUI --version displays a dialog. RNG v8 format remains unchanged. SHA-256 and integrated GUI progress are deferred; verification uses CRC32.
+Linux CLI build and test.py completed successfully. See TEST-RESULTS.txt.
