@@ -346,13 +346,13 @@ vector<uint32_t> external_index(const B& dict,bool fast){
  if(!dict.empty()){
   size_t slots=HASH_SIZE;
   size_t stride=dict.size()<=4u*1024*1024?1:4;
-  if(fast||stride==1)while(slots<(1u<<22)&&slots<dict.size()/stride)slots*=2;
+  if(fast||stride==1)while(slots<(1u<<23)&&slots<2*(dict.size()/stride))slots*=2;
   external.resize(slots);
   for(size_t j=0;j+8<=dict.size();j+=stride)external[anchor_hash(dict.data()+j)&(slots-1)]=uint32_t(j+1);
  }
  return external;
 }
-bool pack(istream& in,ostream& out,const string& name,uint64_t total,int level,const B& dict,const Options& opt,bool fast=false,const vector<uint32_t>* cached_external=nullptr){
+bool pack(istream& in,ostream& out,const string& name,uint64_t total,int level,const B& dict,const Options& opt,bool fast=false,const vector<uint32_t>* cached_external=nullptr,int recipe_level=0){
  if(opt.memory<128)fail("Pattern engine needs at least 128 MiB");
  vector<uint32_t> local;
  if(!cached_external)local=external_index(dict,fast);
@@ -367,7 +367,7 @@ bool pack(istream& in,ostream& out,const string& name,uint64_t total,int level,c
   B comp;size_t z=0;bool packed=false;
   if(!fast||r.bytes.size()>=128){
    comp.resize(ZSTD_compressBound(r.bytes.size()));
-   z=ZSTD_compress(comp.data(),comp.size(),r.bytes.data(),r.bytes.size(),fast?(level>=9?3:1):(level>=12?9:3));
+   z=ZSTD_compress(comp.data(),comp.size(),r.bytes.data(),r.bytes.size(),recipe_level?recipe_level:fast?(level>=9?3:1):(level>=12?9:3));
    packed=!ZSTD_isError(z)&&z+vsize(r.bytes.size())<r.bytes.size();
   }
   Window win;win.mode=packed?1:0;win.raw=r.bytes.size();
@@ -398,20 +398,20 @@ bool pack(istream& in,ostream& out,const string& name,uint64_t total,int level,c
  return used_dict;
 }
 #endif
-void restore(istream& in,ostream& out,uint64_t total,const Options& opt){
- int flags=in.get();if(flags<0||flags>1)fail("Invalid pattern flags");
+void restore(istream& in,ostream& out,uint64_t total,const Options& opt,bool shared_zstd=false){
+ int flags=in.get();if(flags<0||flags>1||(shared_zstd&&flags!=1))fail("Invalid pattern flags");
  if(opt.memory<128)fail("Pattern decoder needs at least 128 MiB");
  B dict;
  if(flags){Sha256::Digest expected{};read(in,reinterpret_cast<char*>(expected.data()),expected.size());
   if(opt.dictionary.empty())fail("This seed needs the original shared dictionary (--dictionary FILE), SHA-256 "+hexhash(expected));
-  dict=dictionary(opt.dictionary);if(hashbytes(dict)!=expected)fail("Shared dictionary SHA-256 mismatch");
+  dict=dictionary(opt.dictionary);if(shared_zstd&&dict.empty())fail("Shared Zstd dictionary is empty");if(hashbytes(dict)!=expected)fail("Shared dictionary SHA-256 mismatch");
  }
  Sha256 hash;Progress progress{opt.progress,total};
  for(uint64_t left=total;left;){
   auto n=get(in);int mode=in.get();auto stored=get(in);
-  if(!n||n>WINDOW||n>left||mode<0||mode>5||!stored||stored>n+64)fail("Invalid pattern window");
+  if(!n||n>WINDOW||n>left||mode<0||mode>(shared_zstd?7:5)||!stored||stored>n+64)fail("Invalid pattern window");
   uint64_t raw=mode?get(in):stored;uint64_t maxraw=(mode==3||mode==5)?n+n/2+64:n+64;
-  if(!raw||raw>maxraw)fail("Invalid pattern recipe size");
+  if(!raw||raw>maxraw||(mode>=6&&raw!=n))fail("Invalid pattern recipe size");
   unsigned stride=0;int delta=0;
   if(mode==2||mode==4){auto v=get(in);delta=in.get();if(v<2||v>4096||v>n||delta<0||delta>1||raw!=n)fail("Invalid pattern stride");stride=unsigned(v);}
   B payload(static_cast<size_t>(stored));read(in,payload.data(),payload.size());
@@ -424,11 +424,12 @@ void restore(istream& in,ostream& out,uint64_t total,const Options& opt){
    if(ZSTD_findFrameCompressedSize(payload.data(),payload.size())!=payload.size())fail("Invalid pattern compressed recipe");
    decoded.resize(size_t(raw));auto ctx=ZSTD_createDCtx();if(!ctx)fail("Cannot allocate pattern decoder");
    auto err=ZSTD_DCtx_setParameter(ctx,ZSTD_d_windowLogMax,25);
-   auto z=ZSTD_isError(err)?err:ZSTD_decompressDCtx(ctx,decoded.data(),decoded.size(),payload.data(),payload.size());
+   auto z=ZSTD_isError(err)?err:mode==6?ZSTD_decompress_usingDict(ctx,decoded.data(),decoded.size(),payload.data(),payload.size(),dict.data(),dict.size()):ZSTD_decompressDCtx(ctx,decoded.data(),decoded.size(),payload.data(),payload.size());
    ZSTD_freeDCtx(ctx);if(ZSTD_isError(z)||z!=raw)fail("Invalid compressed pattern recipe");
   }else decoded=move(payload);
   B b;
-  if(mode==2||mode==4)b=transform(decoded,stride,delta!=0,true);
+  if(mode>=6)b=move(decoded);
+  else if(mode==2||mode==4)b=transform(decoded,stride,delta!=0,true);
   else if(mode==3||mode==5)b=unframe(decoded,size_t(n));
   else b=expand(string(decoded.begin(),decoded.end()),size_t(n),dict);
   hash.add(b.data(),b.size());write(out,b.data(),b.size());left-=n;progress.add(b.size());

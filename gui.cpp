@@ -307,7 +307,7 @@ static void launchAio(){
   }
   auto cmd=dictionary_gui::aio_command(exe,dest.wstring(),files,number(dictSizeBox),
        static_cast<unsigned>(SendMessageW(level,CB_GETCURSEL,0,0)),number(threadsBox),number(memoryBox),deep);
-  append(deep?L"AIO exhaustive: slow full codec and dictionary search.\r\n":L"AIO fast: sample-selected codecs, bounded dictionary search, lossless verification.\r\n");
+  append(deep?L"AIO exhaustive: slow full codec and dictionary search.\r\n":L"AIO fast: sample-selected codecs, adaptive shared dictionary profiles, lossless verification.\r\n");
   if(startProcess(exe,std::move(cmd),L"AIO optimize "+std::to_wstring(files.size())+L" files")){
    pendingAio=dest.wstring();
    SetWindowTextW(status,L"AIO: learning and verifying — see live console.");
@@ -360,10 +360,14 @@ static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){switch(m){case WM_
  auto dict=std::filesystem::path(pendingAio)/L"shared.rngdict";
  std::error_code ec;
  if(!cancelled&&code==0&&std::filesystem::is_regular_file(dict,ec)&&!ec){
-  SetWindowTextW(dictionaryBox,dict.c_str());
+  auto bytes=std::filesystem::file_size(dict,ec);
+  bool no_shared=!ec&&bytes==42;
+  if(no_shared)SetWindowTextW(dictionaryBox,L"");
+  else SetWindowTextW(dictionaryBox,dict.c_str());
   SendMessageW(patternsBox,BM_SETCHECK,BST_CHECKED,0);
+  if(!ec)append(L"Shared dictionary: "+std::to_wstring(bytes)+L" actual bytes"+(no_shared?L" (empty; no dictionary needed)\r\n":L"\r\n"));
   append(L"AIO output folder: "+pendingAio+L"\r\n");
-  SetWindowTextW(status,L"AIO package verified. Dictionary selected; opening output folder.");
+  SetWindowTextW(status,no_shared?L"AIO verified. No dictionary needed; opening output folder.":L"AIO package verified. Dictionary selected; opening output folder.");
   auto opened=ShellExecuteW(h,L"open",pendingAio.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
   if(reinterpret_cast<INT_PTR>(opened)<=32)SetWindowTextW(status,L"AIO package verified. Open the output folder shown above.");
  }else SetWindowTextW(status,cancelled?L"AIO cancelled. No incomplete package published.":L"AIO failed. Check console output.");

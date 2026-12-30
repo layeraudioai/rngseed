@@ -17,7 +17,7 @@ struct Settings {
  Options opt;
  int level=12;
  size_t kib=1024;
- bool exhaustive=false;
+ bool exhaustive=false,legacy_seeds=false;
 };
 struct Sample {
  double entropy=0,repeat=0,zero=0;
@@ -131,7 +131,8 @@ void publish_package(const fs::path& src,const fs::path& dest){
 // short sample recipes, writes only the best predicted full-file candidate(s)
 // and retains the original SHA-256 envelope semantics.
 struct Probe {double pattern=1.0,standard=1.0;};
-int quick_level(int l){return min(l,5);}
+int quick_level(int l){return min(l,l>=12?7:5);}
+int recipe_level(int l){return l>=12?7:l>=6?5:1;}
 Probe probe(const Source& src,int level){
  if(!src.size)return {0,0};
  const uint64_t span=min<uint64_t>(65536,src.size);
@@ -144,7 +145,7 @@ Probe probe(const Source& src,int level){
   B data(size_t(span),0);f.clear();f.seekg(static_cast<streamoff>(offset));read(f,data.data(),data.size());
   auto r=pat::script(data,level,{}, {},true);
   B tmp(ZSTD_compressBound(max(data.size(),r.bytes.size())));
-  auto z=ZSTD_compress(tmp.data(),tmp.size(),r.bytes.data(),r.bytes.size(),level>=9?3:1);
+  auto z=ZSTD_compress(tmp.data(),tmp.size(),r.bytes.data(),r.bytes.size(),recipe_level(level));
   patterns+=min<uint64_t>(r.bytes.size(),ZSTD_isError(z)?r.bytes.size():z+pat::vsize(r.bytes.size()));
   auto c=quick_level(level);
   z=c?ZSTD_compress(tmp.data(),tmp.size(),data.data(),data.size(),1+(c-1)*18/11):data.size();
@@ -157,7 +158,7 @@ void quick_write(const Source& src,const fs::path& out,const Trial& t,const Sett
  ifstream in(src.input,ios::binary);ofstream o(out,ios::binary);
  if(!in||!o)fail("Cannot open AIO private seed stage");
  auto name=src.input.filename().u8string();
- if(t.codec=="patterns-fast")pat::pack(in,o,name,src.size,t.level,{},s.opt,true);
+ if(t.codec=="patterns-fast")pat::pack(in,o,name,src.size,t.level,{},s.opt,true,nullptr,recipe_level(t.level));
  else{
   // Same v23 envelope as the ordinary encoder, with the trusted original
   // digest written before streaming the inner v14 seed. Final decoding
@@ -170,6 +171,44 @@ void quick_write(const Source& src,const fs::path& out,const Trial& t,const Sett
  }
  o.close();if(!o)fail("AIO seed write failed");
 }
+// RNG v25: conventional Zstd windows can refer to the same verified RNGDCT2
+// pool, without turning unshared bytes into literal recipe records. Each
+// dictionary window must beat a plain Zstd window at the same effort.
+bool shared_zstd_write(const Source& src,const fs::path& path,const B& dict,const Settings& s){
+ if(dict.empty()||s.level==0)return false;
+ ifstream in(src.input,ios::binary);ofstream out(path,ios::binary);
+ if(!in||!out)fail("Cannot open shared Zstd candidate");
+ auto name=src.input.filename().u8string();
+ write(out,"RNG\31",4);put(out,name.size());write(out,name.data(),name.size());put(out,src.size);
+ out.put(1);auto dh=pat::hashbytes(dict);write(out,reinterpret_cast<const char*>(dh.data()),dh.size());
+ unique_ptr<ZSTD_CCtx,decltype(&ZSTD_freeCCtx)> ctx(ZSTD_createCCtx(),&ZSTD_freeCCtx);
+ if(!ctx)fail("Cannot allocate shared Zstd encoder");
+ int level=1+(max(1,quick_level(s.level))-1)*18/11;
+ // Use the same chunk size as conventional encoding, so the dictionary
+ // candidate does not claim savings simply from a different window size.
+ uint64_t left=src.size;bool used=false;Sha256 hash;
+ while(left){
+  size_t n=size_t(min<uint64_t>(CHUNK,left));B data(n);read(in,data.data(),n);hash.add(data.data(),n);
+  B plain(ZSTD_compressBound(n)),shared(plain.size());
+  auto a=ZSTD_compressCCtx(ctx.get(),plain.data(),plain.size(),data.data(),n,level);
+  auto b=ZSTD_compress_usingDict(ctx.get(),shared.data(),shared.size(),data.data(),n,dict.data(),dict.size(),level);
+  if(ZSTD_isError(a)||a>=n){
+   // Represent incompressible data as an existing v24 literal recipe.
+   string literal;pat::appendv(literal,uint64_t(n)*16);literal.append(data.data(),n);
+   if(!ZSTD_isError(b)&&b+pat::vsize(n)<literal.size()){put(out,n);out.put(6);put(out,b);put(out,n);write(out,shared.data(),b);used=true;}
+   else{put(out,n);out.put(0);put(out,literal.size());write(out,literal.data(),literal.size());}
+  }else{
+   bool ref=!ZSTD_isError(b)&&b<a;auto z=ref?b:a;
+   put(out,n);out.put(ref?6:7);put(out,z);put(out,n);write(out,ref?shared.data():plain.data(),z);used|=ref;
+  }
+  left-=n;
+ }
+ if(in.peek()!=EOF||in.bad())fail("Shared Zstd input changed");
+ auto digest=hash.finish();write(out,reinterpret_cast<const char*>(digest.data()),digest.size());
+ out.close();if(!out)fail("Shared Zstd write failed");
+ return used;
+}
+
 void independent_fast(Source& src,const fs::path& dir,const Settings& s,Scores& learned){
  auto& profile=learned[src.stats.group];
  const int level=quick_level(s.level);
@@ -257,11 +296,12 @@ void independent(Source& src,const fs::path& dir,const Settings& s,Scores& learn
  cerr<<"AIO independent winner: "<<src.choice<<" = "<<src.best<<" bytes\n";
 }
 void run_aio(const vector<string>& a){
- if(a.size()<5)fail("Usage: rngenc --aio NEW_FOLDER [--dict-limit-kib N] [--level N] [--threads N] [--memory N] [--exhaustive] -- FILE [FILE ...]");
+ if(a.size()<5)fail("Usage: rngenc --aio NEW_FOLDER [--dict-limit-kib N] [--level N] [--threads N] [--memory N] [--exhaustive] [--legacy-seeds] -- FILE [FILE ...]");
  Settings s;s.opt.progress=true;set<string> seen;size_t j=3;
  for(;j<a.size()&&a[j]!="--";++j){
   string key=a[j];if(!seen.insert(key).second)fail("Duplicate AIO argument");
   if(key=="--exhaustive"){s.exhaustive=true;continue;}
+  if(key=="--legacy-seeds"){s.legacy_seeds=true;continue;}
   if(key!="--level"&&key!="--dict-limit-kib"&&key!="--threads"&&key!="--memory")fail("Unknown AIO option: "+key);
   if(++j>=a.size()||a[j].empty()||a[j].find_first_not_of("0123456789")!=string::npos)fail("Invalid AIO numeric option");
   auto v=stoull(a[j]);
@@ -286,7 +326,7 @@ void run_aio(const vector<string>& a){
  Stage workspace(dest.parent_path());auto base=workspace.dir/"independent";fs::create_directory(base);
  cerr<<"AIO lossless optimizer: "<<files.size()<<" files; level "<<s.level<<"; dictionary cap "<<s.kib<<" KiB\n";
  cerr<<"AIO measures complete seed and dictionary bytes; preprocessing disabled\n";
- cerr<<(s.exhaustive?"AIO exhaustive search: full codec and dictionary trials":"AIO fast search: bounded samples, one or two full encodes per file (raw recovery only if needed), one dictionary profile")<<"\n";
+ cerr<<(s.exhaustive?"AIO exhaustive search: full codec and dictionary trials":"AIO fast search: bounded samples, one or two full encodes per file (raw recovery only if needed), up to two dictionary profiles")<<"\n";
  pat::trainer::Table empty;auto empty_blob=pat::trainer::serialize(empty);save_dict(base/"shared.rngdict",empty,empty_blob);
  Scores learned;uint64_t baseline=empty_blob.size();size_t index=0;
  for(auto& src:files){
@@ -298,12 +338,12 @@ void run_aio(const vector<string>& a){
  cerr<<"AIO independent package: "<<baseline<<" bytes (including empty dictionary)\n";
  // Mine once, then compare smaller ranked prefixes of the same table.
  pat::trainer::Table table;
- const bool train=s.exhaustive||(files.size()>1&&any_of(files.begin(),files.end(),[](const Source& f){return f.best>128;}));
+ const bool train=s.exhaustive||any_of(files.begin(),files.end(),[](const Source& f){return f.best>128;});
  if(train){
-  size_t scan_budget=s.exhaustive?0:max<size_t>(128u*1024,min<size_t>(4u*1024*1024,64u*1024*1024/files.size()));
+  size_t scan_budget=s.exhaustive?0:max<size_t>(128u*1024,min<size_t>(8u*1024*1024,96u*1024*1024/files.size()));
   if(scan_budget)cerr<<"AIO fast dictionary: up to "<<scan_budget<<" sampled bytes per file\n";
-  table=pat::trainer::train(paths,s.kib*1024,scan_budget);
- }else cerr<<"AIO fast dictionary skipped: single file or all independent seeds are already compact; use Exhaustive to search anyway\n";
+  table=pat::trainer::train(paths,s.kib*1024,scan_budget,true);
+ }else cerr<<"AIO fast dictionary skipped: all independent seeds are already compact; use Exhaustive to search anyway\n";
  // Keep just content digests of tried dictionary profiles, rather than
  // retaining a serialized copy of every candidate in memory.
  auto fingerprint=[](const string& bytes){Sha256 hash;hash.add(bytes.data(),bytes.size());return hash.finish();};
@@ -312,7 +352,9 @@ void run_aio(const vector<string>& a){
  // a 20 KiB table under a 1 MiB cap should still get small-table trials.
  auto full_blob=fit(table,s.kib*1024);
  size_t full_size=full_blob.size();
+ cerr<<"AIO learned dictionary: "<<table.lengths.size()<<" patterns, "<<table.pool.size()<<" expanded bytes, "<<full_size<<" stored bytes\n";
  vector<size_t> caps={full_size};
+ if(!s.exhaustive&&full_size>=16u*1024)caps.push_back(max<size_t>(4u*1024,full_size/4));
  if(s.exhaustive){caps.push_back(max<size_t>(64,full_size/2));caps.push_back(max<size_t>(64,full_size/4));caps.push_back(max<size_t>(64,full_size/16));}
  if(s.exhaustive){caps.push_back(max<size_t>(64,full_size/4*3));caps.push_back(max<size_t>(64,full_size/8));}
  for(auto& cap:caps)cap=min(cap,full_size);
@@ -358,7 +400,7 @@ void run_aio(const vector<string>& a){
      cerr<<"Progress AIO shared test "<<src.input.filename().u8string()<<": "<<mode.key()<<"\n";
      ifstream in(src.input,ios::binary);ofstream out(candidate,ios::binary);
      if(!in||!out)fail("Cannot open shared candidate");
-     bool used=pat::pack(in,out,src.input.filename().u8string(),src.size,mode.level,table.pool,s.opt,mode.fast,mode.fast?&fast_index:nullptr);
+     bool used=pat::pack(in,out,src.input.filename().u8string(),src.size,mode.level,table.pool,s.opt,mode.fast,mode.fast?&fast_index:nullptr,mode.fast?recipe_level(mode.level):0);
      out.close();in.close();if(!out)fail("Cannot write shared candidate");
      auto n=fs::file_size(candidate);
      cerr<<"AIO shared "<<src.input.filename().u8string()<<" "<<mode.key()<<": "<<n<<" bytes"<<(used?"":" (no references)")<<"\n";
@@ -371,7 +413,23 @@ void run_aio(const vector<string>& a){
      ++score.n;
     }catch(const exception& e){cerr<<"AIO shared trial skipped: "<<e.what()<<"\n";}
    };
-   for(const auto& mode:modes)evaluate(mode);
+   // Try a shared conventional compressor as well as the pattern
+   // engine; use just Zstd on a smaller fast profile if a dictionary
+   // has already won. Otherwise also try smaller pattern recipes.
+   if(s.exhaustive||cap==full_size||s.legacy_seeds||best==base)for(const auto& mode:modes)evaluate(mode);
+   if(!s.legacy_seeds&&s.level>0){
+    try{
+     Stage candidate(workspace.dir);
+     cerr<<"Progress AIO shared Zstd "<<src.input.filename().u8string()<<"\n";
+     bool used=shared_zstd_write(src,candidate.path,table.pool,s);
+     auto n=fs::file_size(candidate.path);
+     cerr<<"AIO shared Zstd candidate: "<<n<<" bytes"<<(used?"":" (no benefit)")<<"\n";
+     if(used&&n<smallest){
+      if(s.exhaustive){Options opt=s.opt;opt.dictionary=dict;verify(candidate.path,src,opt);}
+      replace_private(candidate.path,target);smallest=n;used_winner=true;
+     }
+    }catch(const exception& e){cerr<<"AIO shared Zstd trial skipped: "<<e.what()<<"\n";}
+   }
    // A measured shared winner gets one extra lower level and, if it was
    // capped, the requested full level. Retain only verified strict wins.
    if(s.exhaustive&&used_winner&&smallest>128&&s.level>1){
@@ -393,15 +451,17 @@ void run_aio(const vector<string>& a){
   auto bytes=fs::file_size(best/src.seed);
   final=plus(final,bytes);
   cerr<<"AIO final seed "<<src.seed.u8string()<<": "<<bytes<<" bytes (";
-  if(bytes==src.best)cerr<<src.choice;else cerr<<"shared pattern";
+  if(bytes==src.best)cerr<<src.choice;else {ifstream seed(best/src.seed,ios::binary);auto h=header(seed);cerr<<(h.version==25?"shared Zstd":"shared pattern");}
   if(bytes<=UINT64_MAX/4)cerr<<", "<<3+(bytes*4+2)/3<<" printable characters";
   cerr<<")\n";
  }
  if(final!=best_total)fail("AIO package size changed during verification");
  publish_package(best,dest);
  cerr<<"Progress AIO complete\n";
+ if(!best_shared)cerr<<"AIO dictionary not needed: no tested shared package beat the independent seeds. Empty dictionary is "<<empty_blob.size()<<" bytes (not 1 KiB of data).\n";
  cerr<<"AIO selected: "<<best_patterns<<" patterns, "<<best_shared<<" dictionary-dependent seeds\n";
  cerr<<"AIO original "<<original<<" bytes; independent package "<<baseline<<" bytes; selected package "<<best_total<<" bytes; savings "<<baseline-best_total<<" bytes\n";
+ cerr<<"AIO final dictionary bytes: "<<fs::file_size(dest/"shared.rngdict")<<"\n";
  cerr<<"AIO output: "<<dest.u8string()<<"\n";
 }
 } // namespace aio

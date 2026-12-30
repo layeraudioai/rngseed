@@ -11,8 +11,8 @@ def run(*args,ok=True):
     log=p.stderr.decode("utf-8","replace")
     assert (p.returncode==0)==ok,(args,log)
     return p.stdout,log,time.monotonic()-t
-assert run(enc,"--version")[0].strip()==b"RNGSeed 4.2.0.66.69.31416"
-assert run(gen,"--version")[0].strip()==b"RNGSeed 4.2.0.66.69.31416"
+assert run(enc,"--version")[0].strip()=="RNGSeed 4.2.0.66.69.31416\u0305".encode("utf-8")
+assert run(gen,"--version")[0].strip()=="RNGSeed 4.2.0.66.69.31416\u0305".encode("utf-8")
 with tempfile.TemporaryDirectory() as d:
     p=Path(d);r=random.Random(413)
     dictionary=p/"large corpus.rngdict";corpus=r.randbytes(24*1024*1024);dictionary.write_bytes(corpus)

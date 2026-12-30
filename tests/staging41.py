@@ -18,7 +18,7 @@ def run(*args, ok=True):
     assert (proc.returncode == 0) == ok, (args, proc.returncode, msg)
     return proc.stdout, msg
 for exe in (enc, gen):
-    assert run(exe, "--version")[0].strip() == b"RNGSeed 4.2.0.66.69.31416"
+    assert run(exe, "--version")[0].strip() == "RNGSeed 4.2.0.66.69.31416\u0305".encode("utf-8")
 with tempfile.TemporaryDirectory() as scratch:
     p = pathlib.Path(scratch)
     stale = p / ".rngseed-tmp-stale"

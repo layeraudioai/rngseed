@@ -100,7 +100,8 @@ struct Sketch{
   uint64_t total=fs::file_size(path),offset=0;
   B data;vector<uint64_t> prefix;
   const bool sampled=scan_budget&&total>scan_budget;
-  const size_t span=sampled?min<size_t>(SCAN,max<size_t>(1,scan_budget/4)):SCAN;
+  const unsigned windows=sampled?unsigned(min<size_t>(8,max<size_t>(4,(scan_budget+SCAN-1)/SCAN))):1;
+  const size_t span=sampled?min<size_t>(SCAN,max<size_t>(1,scan_budget/windows)):SCAN;
   unsigned window=0;uint64_t scanned=0;
   while(offset<total){
    size_t primary=size_t(min<uint64_t>(span,total-offset));
@@ -138,8 +139,8 @@ struct Sketch{
    scanned+=primary;
    if(sampled){
     ++window;
-    if(window==4){cerr<<"Progress dictionary: sampled "<<scanned<<" / "<<total<<" bytes\n";break;}
-    offset=(total-span)/3*window;
+    if(window==windows){cerr<<"Progress dictionary: sampled "<<scanned<<" / "<<total<<" bytes\n";break;}
+    offset=(total-span)/(windows-1)*window;
    }else{
     offset+=primary;
     if((offset%(8u*1024*1024))==0||offset==total)cerr<<"Progress dictionary: scanned "<<offset<<" / "<<total<<" bytes\n";
@@ -190,7 +191,7 @@ string serialize(const Table& t){
  auto digest=hash.finish();write(out,reinterpret_cast<const char*>(digest.data()),digest.size());
  return out.str();
 }
-Table train(const vector<string>& sources,size_t target,size_t scan_budget=0){
+Table train(const vector<string>& sources,size_t target,size_t scan_budget=0,bool aio_rank=false){
  if(sources.empty()||sources.size()>65536)fail("Select 1..65536 dictionary source files");
  Sketch sketch;vector<fs::path> paths;paths.reserve(sources.size());
  for(size_t j=0;j<sources.size();++j){
@@ -200,8 +201,9 @@ Table train(const vector<string>& sources,size_t target,size_t scan_budget=0){
  vector<Entry> ranked;
  for(auto& e:sketch.entries)if(e.occ>=2&&(sources.size()==1||e.files>=2))ranked.push_back(e);
  // Cross-file reuse outranks repeated overlapping data from a single source.
- auto score=[](const Entry& e){
+ auto score=[&](const Entry& e){
   uint64_t uses=e.files>=2?e.files:min<uint32_t>(e.occ,8);
+  if(aio_rank)return double(uses-1)*double(e.len-8);
   return double(uses)*double(e.len-8)/double(e.len+3);
  };
  sort(ranked.begin(),ranked.end(),[&](const Entry& a,const Entry& b){
@@ -216,7 +218,7 @@ Table train(const vector<string>& sources,size_t target,size_t scan_budget=0){
  if(!ctx)fail("Cannot allocate dictionary trainer");
  B temp;size_t examined=0;uint32_t open=UINT32_MAX;ifstream in;
  for(const auto& e:ranked){
-  if(t.lengths.size()>=DICT_ENTRIES||estimate>=target||examined>=(scan_budget?16384u:65536u))break;
+  if(t.lengths.size()>=DICT_ENTRIES||estimate>=target||examined>=(scan_budget&&!aio_rank?16384u:65536u))break;
   ++examined;
   if(e.len>DICT_MAX-t.pool.size())continue;
   if(open!=e.source){in.close();in.clear();in.open(paths[e.source],ios::binary);if(!in)fail("Cannot reopen dictionary input");open=e.source;}

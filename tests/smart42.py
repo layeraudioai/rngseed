@@ -8,8 +8,8 @@ def run(*args,ok=True):
     msg=p.stderr.decode(errors="replace")
     assert (p.returncode==0)==ok,(args,msg)
     return p.stdout,msg
-assert run(enc,"--version")[0].strip()==b"RNGSeed 4.2.0.66.69.31416"
-assert run(gen,"--version")[0].strip()==b"RNGSeed 4.2.0.66.69.31416"
+assert run(enc,"--version")[0].strip()=="RNGSeed 4.2.0.66.69.31416\u0305".encode("utf-8")
+assert run(gen,"--version")[0].strip()=="RNGSeed 4.2.0.66.69.31416\u0305".encode("utf-8")
 with tempfile.TemporaryDirectory() as tmp:
     p=pathlib.Path(tmp);r=random.Random(42)
     # Synthetic recurring byte motifs, not music or other protected content.

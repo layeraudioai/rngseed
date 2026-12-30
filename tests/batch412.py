@@ -13,7 +13,7 @@ def run(*args,ok=True,cwd=None):
     assert (p.returncode==0)==ok,(args,p.stderr.decode(errors="replace"))
     return p
 for exe in (enc,gen):
-    assert run(exe,"--version").stdout.strip()==b"RNGSeed 4.2.0.66.69.31416"
+    assert run(exe,"--version").stdout.strip()=="RNGSeed 4.2.0.66.69.31416\u0305".encode("utf-8")
 
 with tempfile.TemporaryDirectory() as tmp:
     p=Path(tmp)
