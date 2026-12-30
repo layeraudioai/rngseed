@@ -1,3 +1,4 @@
+#include "version.hpp"
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
@@ -37,16 +38,11 @@ void putcrc(ostream& o,uint32_t c){for(int j=0;j<4;j++)o.put(char(c>>(8*j)));if(
 uint32_t getcrc(istream& i){uint32_t c=0;for(int j=0;j<4;j++){int x=i.get();if(x<0)fail("Missing checksum");c|=uint32_t(x)<<(8*j);}return c;}
 #include "sha256.hpp"
 const string alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-void encode(istream& i,ostream& o){o<<"RN.";unsigned v=0;int bits=0;char x;while(i.get(x)){v=(v<<8)|static_cast<unsigned char>(x);bits+=8;while(bits>=6){bits-=6;o.put(alphabet[(v>>bits)&63]);}}if(!i.eof())fail("Read failed");if(bits)o.put(alphabet[(v<<(6-bits))&63]);o.put('\n');if(!o)fail("Write failed");}
-string decode(const string& s){if(s.substr(0,3)!="R1."&&s.substr(0,3)!="R2."&&s.substr(0,3)!="R3."&&s.substr(0,3)!="R4."&&s.substr(0,3)!="R5."&&s.substr(0,3)!="R6."&&s.substr(0,3)!="R7."&&s.substr(0,3)!="R8."&&s.substr(0,3)!="R9."&&s.substr(0,3)!="RA."&&s.substr(0,3)!="RB."&&s.substr(0,3)!="RC."&&s.substr(0,3)!="RD."&&s.substr(0,3)!="RE."&&s.substr(0,3)!="RF."&&s.substr(0,3)!="RG."&&s.substr(0,3)!="RH."&&s.substr(0,3)!="RI."&&s.substr(0,3)!="RJ."&&s.substr(0,3)!="RK."&&s.substr(0,3)!="RL."&&s.substr(0,3)!="RM."&&s.substr(0,3)!="RN.")fail("Invalid seed prefix");string b;unsigned v=0;int bits=0;for(size_t j=3;j<s.size();j++){auto k=alphabet.find(s[j]);if(k==string::npos)fail("Invalid seed character");v=(v<<6)|unsigned(k);bits+=6;if(bits>=8){bits-=8;b+=char(v>>bits);}}if(bits==6||(bits&&(v&((1u<<bits)-1))))fail("Invalid seed padding");return b;}
-// Stage output in a private directory on the destination filesystem. Publish via hard link, which cannot replace an existing file.
-struct Stage{fs::path dir,path;Stage(fs::path parent){if(parent.empty())parent=".";random_device r;for(int j=0;j<100;j++){auto candidate=parent/(".rngseed-tmp-"+to_string(r())+"-"+to_string(r()));error_code ec;if(fs::create_directory(candidate,ec)){dir=candidate;path=dir/"data";return;}if(ec&&ec!=errc::file_exists)throw fs::filesystem_error("Cannot create staging directory",candidate,ec);}fail("Cannot create staging directory");}~Stage(){error_code e;fs::remove_all(dir,e);}void publish(const fs::path& dest){
-#ifdef _WIN32
- if(!MoveFileExW(path.c_str(),dest.c_str(),0)) throw fs::filesystem_error("Cannot publish output",path,dest,error_code(GetLastError(),system_category()));
-#else
- fs::create_hard_link(path,dest);
-#endif
-}};
+void encode(istream& i,ostream& o,const char* prefix="RN."){o<<prefix;unsigned v=0;int bits=0;char x;while(i.get(x)){v=(v<<8)|static_cast<unsigned char>(x);bits+=8;while(bits>=6){bits-=6;o.put(alphabet[(v>>bits)&63]);}}if(!i.eof())fail("Read failed");if(bits)o.put(alphabet[(v<<(6-bits))&63]);o.put('\n');if(!o)fail("Write failed");}
+string decode(const string& s){if(s.substr(0,3)!="R1."&&s.substr(0,3)!="R2."&&s.substr(0,3)!="R3."&&s.substr(0,3)!="R4."&&s.substr(0,3)!="R5."&&s.substr(0,3)!="R6."&&s.substr(0,3)!="R7."&&s.substr(0,3)!="R8."&&s.substr(0,3)!="R9."&&s.substr(0,3)!="RA."&&s.substr(0,3)!="RB."&&s.substr(0,3)!="RC."&&s.substr(0,3)!="RD."&&s.substr(0,3)!="RE."&&s.substr(0,3)!="RF."&&s.substr(0,3)!="RG."&&s.substr(0,3)!="RH."&&s.substr(0,3)!="RI."&&s.substr(0,3)!="RJ."&&s.substr(0,3)!="RK."&&s.substr(0,3)!="RL."&&s.substr(0,3)!="RM."&&s.substr(0,3)!="RN."&&s.substr(0,3)!="RO.")fail("Invalid seed prefix");string b;unsigned v=0;int bits=0;for(size_t j=3;j<s.size();j++){auto k=alphabet.find(s[j]);if(k==string::npos)fail("Invalid seed character");v=(v<<6)|unsigned(k);bits+=6;if(bits>=8){bits-=8;b+=char(v>>bits);}}if(bits==6||(bits&&(v&((1u<<bits)-1))))fail("Invalid seed padding");return b;}
+#include "staging.hpp"
+using rngstage::Stage;
+using rngstage::require_new_output;
 // xorshift32, little-endian words; the seed is the first output state.
 uint32_t step(uint32_t x){x^=x<<13;x^=x>>17;x^=x<<5;return x;}
 unsigned ubyte(char x){return static_cast<unsigned char>(x);}
@@ -62,7 +58,7 @@ template<class F> void procedural(const B& src,int n,B& tmp,const F& consider,in
  int cap=min(n-1,level*256);vector<int> pi(n);for(int j=1;j<n;j++){int k=pi[j-1];while(k&&src[j]!=src[k])k=pi[k-1];if(src[j]==src[k])++k;pi[j]=k;}int period=n-pi[n-1];if(period<=cap){copy_n(src.data(),period,tmp.data());consider(period,6);}
 }
 #include "hybrid.hpp"
-struct Options { unsigned threads= max(1u,min(8u,thread::hardware_concurrency())); uint64_t memory=1024; bool progress=false; bool exhaustive=false; bool ultimate=false; unsigned depth=2; string native; string minify="off"; uint64_t rng=0,loss=0; size_t block_size=CHUNK; bool shared=false; };
+struct Options { unsigned threads= max(1u,min(8u,thread::hardware_concurrency())); uint64_t memory=1024; bool progress=false; bool exhaustive=false; bool ultimate=false; unsigned depth=2; string native; string minify="off"; uint64_t rng=0,loss=0; size_t block_size=CHUNK; bool shared=false; bool no_patterns=false; bool fast_patterns=false,print_seed=false; uint64_t short_limit=0; fs::path dictionary; };
 uint64_t percent_units(const string& s,uint64_t maxval){
  if(s.empty()||s.find_first_not_of("0123456789.")!=string::npos)fail("Invalid percentage");
  auto dot=s.find('.');string a=s.substr(0,dot),b=dot==string::npos?"":s.substr(dot+1);if(a.empty()||b.size()>4||b.find('.')!=string::npos||a.size()>3)fail("Invalid percentage precision");while(b.size()<4)b+='0';auto v=stoull(a)*10000+stoull(b);if(v>maxval)fail("Percentage out of range");return v;
@@ -182,7 +178,7 @@ void pack(istream& i,ostream& o,const string& name,uint64_t total,int level,cons
  while(total){size_t n=min<uint64_t>(opt.block_size,total);B src(n);read(i,src.data(),n);if(opt.exhaustive&&level>=13&&codec=="auto"&&n==CHUNK){uint64_t hash=0;for(size_t j=0;j<n;++j){hash=(hash<<1)+uint64_t(ubyte(src[j]))*0x9e3779b97f4a7c15ULL;if(j>=1024*1024&&(hash&0x1fffff)==0){size_t cut=j+1;i.seekg(-static_cast<streamoff>(n-cut),ios::cur);if(!i)fail("Cannot seek input");n=cut;src.resize(n);break;}}}c=crc(c,src.data(),n);uint64_t distance=0; if(level&&codec=="auto"){for(auto it=history.rbegin();it!=history.rend();++it){if(it->second==src){distance=index-it->first;break;}}} B dict;if(!distance&&level>=13&&codec=="auto"&&!history.empty()){const auto& prev=history.back().second;dict.assign(prev.end()-min<size_t>(prev.size(),131072),prev.end());} B patch;if(!distance&&level>=6&&codec=="auto"&&!history.empty())patch=partial(src,history.back().second); if(level&&codec=="auto"){history.emplace_back(index,src);history_bytes+=src.size();while(history.size()>(opt.shared?255u:8u)||history_bytes>32u*1024*1024){history_bytes-=history.front().second.size();history.pop_front();}} ++index; if(distance){q.push_back(async(launch::deferred,[distance,n]{return Block{9,B{char(distance)},n};}));}else{q.push_back(async(count==1?launch::deferred:launch::async,[src=move(src),patch=move(patch),dict=move(dict),level,codec,exhaustive=opt.exhaustive,zcap,lcap]() mutable {B candidate;if(!dict.empty()){auto ctx=ZSTD_createCCtx();if(!ctx)fail("Cannot allocate dictionary encoder");candidate.resize(ZSTD_compressBound(src.size()));auto z=ZSTD_compress_usingDict(ctx,candidate.data(),candidate.size(),src.data(),src.size(),dict.data(),dict.size(),min(zcap,level>=19?19:9));ZSTD_freeCCtx(ctx);if(ZSTD_isError(z)||z>=src.size())candidate.clear();else candidate.resize(z);}auto b=compress_block(move(src),level,codec,exhaustive,zcap,lcap);if(!candidate.empty()&&candidate.size()<b.data.size())b=Block{13,move(candidate),b.original};if(!patch.empty()&&patch.size()<b.data.size())return Block{10,move(patch),b.original};return b;}));}total-=n;if(q.size()>=count)drain();}while(!q.empty())drain();if(i.peek()!=EOF||i.bad())fail("Input changed or read failed");putcrc(o,~c);
 }
 struct Header{string name;uint64_t total;int version;uint32_t expected;};
-Header header(istream& i){char m[4];read(i,m,4);if(string(m,3)!="RNG"||(m[3]!=1&&m[3]!=2&&m[3]!=3&&m[3]!=4&&m[3]!=5&&m[3]!=6&&m[3]!=7&&m[3]!=8&&m[3]!=9&&m[3]!=10&&m[3]!=11&&m[3]!=12&&m[3]!=13&&m[3]!=14&&m[3]!=15&&m[3]!=16&&m[3]!=17&&m[3]!=18&&m[3]!=19&&m[3]!=20&&m[3]!=21&&m[3]!=22&&m[3]!=23))fail("Unknown seed format");auto k=get(i);if(!k||k>4096)fail("Invalid filename");string name(size_t(k),'\0');read(i,name.data(),name.size());if(name=="."||name==".."||name.find_first_of("/\\:")!=string::npos||name.find('\0')!=string::npos)fail("Unsafe filename");auto n=get(i);return {name,n,m[3],m[3]==1?getcrc(i):0};}
+Header header(istream& i){char m[4];read(i,m,4);if(string(m,3)!="RNG"||(m[3]!=1&&m[3]!=2&&m[3]!=3&&m[3]!=4&&m[3]!=5&&m[3]!=6&&m[3]!=7&&m[3]!=8&&m[3]!=9&&m[3]!=10&&m[3]!=11&&m[3]!=12&&m[3]!=13&&m[3]!=14&&m[3]!=15&&m[3]!=16&&m[3]!=17&&m[3]!=18&&m[3]!=19&&m[3]!=20&&m[3]!=21&&m[3]!=22&&m[3]!=23&&m[3]!=24))fail("Unknown seed format");auto k=get(i);if(!k||k>4096)fail("Invalid filename");string name(size_t(k),'\0');read(i,name.data(),name.size());if(name=="."||name==".."||name.find_first_of("/\\:")!=string::npos||name.find('\0')!=string::npos)fail("Unsafe filename");auto n=get(i);return {name,n,m[3],m[3]==1?getcrc(i):0};}
 B decompress_block(B src,unsigned kind,int n){size_t z=src.size();B dst(n);const char* p=src.data();
  if(kind==1){if(LZ4_decompress_safe(src.data(),dst.data(),int(z),n)!=n)fail("Invalid LZ4 block");p=dst.data();}
  else if(kind==2){auto frame=ZSTD_findFrameCompressedSize(src.data(),z);if(ZSTD_isError(frame)||frame!=z)fail("Invalid Zstd frame");auto ctx=ZSTD_createDCtx();if(!ctx)fail("Cannot allocate Zstd decoder");auto r=ZSTD_DCtx_setParameter(ctx,ZSTD_d_windowLogMax,24);if(!ZSTD_isError(r))r=ZSTD_decompressDCtx(ctx,dst.data(),n,src.data(),z);ZSTD_freeDCtx(ctx);if(ZSTD_isError(r)||r!=size_t(n))fail("Invalid Zstd block");p=dst.data();}
@@ -203,9 +199,11 @@ B decompress_block(B src,unsigned kind,int n){size_t z=src.size();B dst(n);const
 void unpack(istream& i,ostream& o,Header h,const Options& opt){uint32_t c=~0u;auto left=h.total;unsigned count=workers(opt,h.version>=7?192:160);cerr<<"Decoding workers: "<<count<<"\n";deque<future<B>> q;deque<B> history;size_t history_bytes=0;Progress progress{opt.progress,h.total};auto drain=[&]{auto b=q.front().get();q.pop_front();c=crc(c,b.data(),b.size());write(o,b.data(),b.size());progress.add(b.size());if(h.version>=7){history_bytes+=b.size();history.push_back(move(b));while(history.size()>(h.version==22?255u:8u)||history_bytes>32u*1024*1024){history_bytes-=history.front().size();history.pop_front();}}};
  while(left){auto base=h.version>=5?16:h.version==4?8:h.version==3?4:2;auto length=h.version>=11?get(i):min<uint64_t>(CHUNK,left);if(!length||length>CHUNK||length>left)fail("Invalid block length");auto tag=get(i),z=tag/base;unsigned kind=unsigned(tag%base);int n=int(length);if(!z||z>CHUNK)fail("Invalid block");if((kind==14&&h.version<12)||(kind==12&&h.version<10)||(kind==11&&h.version<9))fail("Invalid transform version");B src(z);read(i,src.data(),size_t(z));if(kind==15){if(h.version<14||z<2)fail("Invalid wrapped recipe");kind=ubyte(src[0]);if(kind==0||kind==15)fail("Invalid inner codec");B payload(src.begin()+1,src.end());auto len=ZSTD_getFrameContentSize(payload.data(),payload.size());if(len==ZSTD_CONTENTSIZE_ERROR||len==ZSTD_CONTENTSIZE_UNKNOWN||len>CHUNK||len<=z)fail("Invalid recipe length");src=decompress_block(move(payload),2,int(len));z=src.size();}if(kind==13&&h.version>=11){while(!q.empty())drain();if(history.empty())fail("Missing dictionary history");const auto& prev=history.back();size_t ds=min<size_t>(prev.size(),131072);B b(n);auto ctx=ZSTD_createDCtx();if(!ctx)fail("Cannot allocate dictionary decoder");auto frame=ZSTD_findFrameCompressedSize(src.data(),z);auto r=ZSTD_DCtx_setParameter(ctx,ZSTD_d_windowLogMax,24);if(!ZSTD_isError(r)&&frame==z)r=ZSTD_decompress_usingDict(ctx,b.data(),b.size(),src.data(),z,prev.data()+prev.size()-ds,ds);else r=0;ZSTD_freeDCtx(ctx);if(ZSTD_isError(r)||r!=size_t(n))fail("Invalid dictionary block");q.push_back(async(launch::deferred,[b=move(b)]() mutable{return move(b);}));}else if(kind==10&&h.version>=8){while(!q.empty())drain();if(history.empty())fail("Missing partial history");auto b=unpartial(src,history.back(),n);q.push_back(async(launch::deferred,[b=move(b)]() mutable{return move(b);}));}else if(kind==9&&h.version>=7){while(!q.empty())drain();if(z!=1||ubyte(src[0])==0||ubyte(src[0])>history.size())fail("Invalid block reference");B copy=history[history.size()-ubyte(src[0])];if(copy.size()!=size_t(n))fail("Invalid reference length");q.push_back(async(launch::deferred,[b=move(copy)]() mutable{return move(b);}));}else{q.push_back(async(count==1?launch::deferred:launch::async,decompress_block,move(src),kind,n));}left-=n;if(q.size()>=count)drain();}while(!q.empty())drain();if(h.version>=2)h.expected=getcrc(i);if(i.peek()!=EOF||i.bad()||~c!=h.expected)fail("Seed integrity check failed");}
 #include "native.hpp"
+#include "patterns.hpp"
 // Version 15 envelope: a v14 seed compressed into a second v14 seed.
 void restore(istream& i,ostream& o,Header h,const Options& opt,unsigned depth=0){
  if(depth>=8)fail("Chain depth limit exceeded");
+ if(h.version==24){pat::restore(i,o,h.total,opt);return;}
  if(h.version==23){auto original_size=get(i);Sha256::Digest original{},expected{};read(i,reinterpret_cast<char*>(original.data()),32);read(i,reinterpret_cast<char*>(expected.data()),32);auto metadata_crc=getcrc(i);uint32_t mc=crc(~0u,reinterpret_cast<const char*>(original.data()),32);mc=crc(mc,reinterpret_cast<const char*>(expected.data()),32);if(~mc!=metadata_crc)fail("SHA metadata CRC mismatch");auto inner=header(i);if(inner.version==23||inner.total!=h.total||inner.name!=h.name||original_size<h.total)fail("Invalid SHA envelope");HashBuffer buf(&o);ostream checked(&buf);restore(i,checked,inner,opt,depth);if(!checked||buf.count!=h.total||buf.hash.finish()!=expected)fail("SHA-256 reconstruction mismatch");cerr<<"Original SHA-256: "<<hexhash(original)<<"\nReconstructed SHA-256: "<<hexhash(expected)<<"\nSHA-256 verified\n";return;}
  if(h.version<15||h.version==22){unpack(i,o,h,opt);return;}
  if(h.version==21){auto removed=get(i);if(!removed||removed>UINT64_MAX-h.total||removed>budget(h.total+removed,100000))fail("Invalid metadata removal count");auto inner=header(i);if(inner.total!=h.total||inner.name!=h.name||(inner.version>=20&&inner.version!=22))fail("Invalid metadata seed");restore(i,o,inner,opt,depth);cerr<<"Metadata removed: "<<removed<<" bytes\n";return;}
@@ -219,75 +217,263 @@ void restore(istream& i,ostream& o,Header h,const Options& opt,unsigned depth=0)
  unpack(f,o,original,opt);
 }
 #ifdef ENCODER
-void ultimate_pack(const fs::path& input,const fs::path& output,uint64_t total,int level,const Options& opt,const string& override_name=""){
- auto name=override_name.empty()?input.filename().u8string():override_name;Stage work(output.parent_path());
+void ultimate_pack(const fs::path& input,Stage& output,uint64_t total,int level,const Options& opt,const string& override_name=""){
+ auto name=override_name.empty()?input.filename().u8string():override_name;
  auto make=[&](const fs::path& from,const fs::path& to,const string& c,const string& n,const Options& options){ifstream i(from,ios::binary);ofstream o(to,ios::binary);if(!i||!o)fail("Cannot open chain stage");pack(i,o,n,fs::file_size(from),level,c,options);o.close();if(!o)fail("Chain write failed");};
- if(opt.native.empty())make(input,output,"auto",name,opt);
- if(opt.native.empty())cerr<<"Direct AUTO: "<<fs::file_size(output)<<" bytes\n";
+ if(opt.native.empty())make(input,output.path,"auto",name,opt);
+ if(opt.native.empty())cerr<<"Direct AUTO: "<<fs::file_size(output.path)<<" bytes\n";
  // Avoid redundant second-stage work on tiny inputs or already compact recipes.
  // Exhaustive mode retains the full legacy search.
- bool compact=opt.native.empty()&&!opt.exhaustive&&fs::file_size(output)<=128;
+ bool compact=opt.native.empty()&&!opt.exhaustive&&fs::file_size(output.path)<=128;
  if(compact){cerr<<"Adaptive search: compact recipe; skipping optional candidates\n";return;}
 
  for(const string c:{"lz4","zstd","lzma2","native-lz4","native-zstd","native-xz"}){if(!opt.native.empty()&&c!=opt.native)continue;try{
-  Stage attempt(work.dir);auto first=attempt.dir/"first",second=attempt.dir/"second",candidate=attempt.dir/"candidate";
+  Stage attempt(output.parent());auto first=attempt.dir/"first",second=attempt.dir/"second",candidate=attempt.path;
   if(c=="native-lz4")native_pack(input,first,level);else if(c=="native-zstd"||c=="native-xz")stream_pack(input,first,level,c=="native-zstd",opt.memory);else make(input,first,c,name,opt);make(first,second,"auto","stage.rngseed",opt);
   ofstream o(candidate,ios::binary);write(o,c=="native-lz4"?"RNG\20":c=="native-zstd"?"RNG\21":c=="native-xz"?"RNG\22":"RNG\17",4);put(o,name.size());write(o,name.data(),name.size());put(o,total);
-  ifstream i(second,ios::binary);o<<i.rdbuf();o.close();if(!o||i.bad())fail("Chain copy failed");
+  ifstream i(second,ios::binary);o<<i.rdbuf();o.close();if(!o||i.bad())fail("Chain copy failed");i.close();
+  {error_code ec;fs::remove(first,ec);fs::remove(second,ec);}
   auto size=fs::file_size(candidate);cerr<<"Chain "<<c<<": "<<size<<" bytes\n";
-  if(!opt.native.empty()||size<fs::file_size(output)){fs::copy_file(candidate,output,fs::copy_options::overwrite_existing);cerr<<"Chain accepted\n";}
+  if(!opt.native.empty()||size<fs::file_size(output.path)){output.select(attempt);cerr<<"Chain accepted\n";}
  }catch(const exception& e){if(!opt.native.empty())throw;cerr<<"Chain failed: "<<e.what()<<"\n";}}
  // Search smaller independent seed blocks, retaining the complete winner.
- if(opt.native.empty()&&level>0&&total>65536){for(size_t block:{size_t(65536),size_t(262144),size_t(16384),size_t(1048576)}){try{Stage attempt(work.dir);if(!opt.exhaustive&&block>=total){cerr<<"Adaptive search: redundant block size "<<block<<" skipped\n";continue;}Options sub=opt;sub.block_size=block;sub.shared=true;make(input,attempt.path,"auto",name,sub);auto size=fs::file_size(attempt.path);cerr<<"Shared-history seed search "<<block<<": "<<size<<" bytes\n";if(size<fs::file_size(output))fs::copy_file(attempt.path,output,fs::copy_options::overwrite_existing);}catch(const exception& e){cerr<<"Sub-block search failed: "<<e.what()<<"\n";}}}
+ if(opt.native.empty()&&level>0&&total>65536){for(size_t block:{size_t(65536),size_t(262144),size_t(16384),size_t(1048576)}){try{Stage attempt(output.parent());if(!opt.exhaustive&&block>=total){cerr<<"Adaptive search: redundant block size "<<block<<" skipped\n";continue;}Options sub=opt;sub.block_size=block;sub.shared=true;make(input,attempt.path,"auto",name,sub);auto size=fs::file_size(attempt.path);cerr<<"Shared-history seed search "<<block<<": "<<size<<" bytes\n";if(size<fs::file_size(output.path))output.select(attempt);}catch(const exception& e){cerr<<"Sub-block search failed: "<<e.what()<<"\n";}}}
  // Recompress the complete winning seed; retain only strict size improvements.
  for(unsigned d=2;d<opt.depth;++d){try{
-  Stage attempt(work.dir);auto second=attempt.dir/"recursive-inner",candidate=attempt.dir/"recursive-candidate";
-  make(output,second,"auto","stage.rngseed",opt);
+  Stage attempt(output.parent());auto second=attempt.dir/"recursive-inner",candidate=attempt.path;
+  make(output.path,second,"auto","stage.rngseed",opt);
   ofstream o(candidate,ios::binary);write(o,"RNG\23",4);put(o,name.size());write(o,name.data(),name.size());put(o,total);
-  ifstream i(second,ios::binary);o<<i.rdbuf();o.close();if(!o||i.bad())fail("Recursive copy failed");
+  ifstream i(second,ios::binary);o<<i.rdbuf();o.close();if(!o||i.bad())fail("Recursive copy failed");i.close();
+  {error_code ec;fs::remove(second,ec);}
   auto size=fs::file_size(candidate);cerr<<"Recursive stage "<<d+1<<": "<<size<<" bytes\n";
-  if(size>=fs::file_size(output)){cerr<<"Recursive search stopped: no improvement\n";break;}
-  fs::copy_file(candidate,output,fs::copy_options::overwrite_existing);
+  if(size>=fs::file_size(output.path)){cerr<<"Recursive search stopped: no improvement\n";break;}
+  output.select(attempt);
  }catch(const exception& e){cerr<<"Recursive stage failed: "<<e.what()<<"\n";break;}}
 }
 #include "metadata.hpp"
-void metadata_candidate(const fs::path& input,const fs::path& output,uint64_t total,int level,const string& codec,const Options& opt){
+void metadata_candidate(const fs::path& input,Stage& output,uint64_t total,int level,const string& codec,const Options& opt){
  if(opt.minify!="metadata"||!opt.loss)return;
- Stage work(output.parent_path());auto transformed=work.dir/"clean",seed=work.dir/"seed",candidate=work.dir/"candidate";auto name=input.filename().u8string();
+ Stage work(output.parent());Stage inner(output.parent());Stage wrapper(output.parent());auto transformed=work.dir/"clean",candidate=wrapper.path;auto name=input.filename().u8string();
  ifstream in(input,ios::binary);ofstream out(transformed,ios::binary);if(!in||!out)fail("Cannot open metadata working copy");auto removed=strip_png(in,out,total,budget(total,opt.loss));out.close();if(!out)fail("Metadata copy failed");if(!removed){cerr<<"No supported metadata removal within budget\n";return;}
- if(opt.ultimate)ultimate_pack(transformed,seed,total-removed,level,opt,name);else{ifstream f(transformed,ios::binary);ofstream o(seed,ios::binary);pack(f,o,name,total-removed,level,codec,opt);o.close();if(!o)fail("Metadata seed write failed");}
- ofstream o(candidate,ios::binary);write(o,"RNG\25",4);put(o,name.size());write(o,name.data(),name.size());put(o,total-removed);put(o,removed);ifstream f(seed,ios::binary);o<<f.rdbuf();o.close();if(!o||f.bad())fail("Metadata wrapper failed");
- cerr<<"PNG metadata candidate: "<<fs::file_size(candidate)<<" bytes; removed: "<<removed<<" bytes\n";if(fs::file_size(candidate)<fs::file_size(output)){fs::copy_file(candidate,output,fs::copy_options::overwrite_existing);cerr<<"Metadata candidate accepted\n";}
+ if(opt.ultimate)ultimate_pack(transformed,inner,total-removed,level,opt,name);else{ifstream f(transformed,ios::binary);ofstream o(inner.path,ios::binary);pack(f,o,name,total-removed,level,codec,opt);o.close();if(!o)fail("Metadata seed write failed");}
+ ofstream o(candidate,ios::binary);write(o,"RNG\25",4);put(o,name.size());write(o,name.data(),name.size());put(o,total-removed);put(o,removed);ifstream f(inner.path,ios::binary);o<<f.rdbuf();o.close();if(!o||f.bad())fail("Metadata wrapper failed");f.close();
+ cerr<<"PNG metadata candidate: "<<fs::file_size(candidate)<<" bytes; removed: "<<removed<<" bytes\n";if(fs::file_size(candidate)<fs::file_size(output.path)){output.select(wrapper);cerr<<"Metadata candidate accepted\n";}
 }
-void preprocess_candidate(const fs::path& input,const fs::path& output,uint64_t total,int level,const string& codec,const Options& opt){
+void preprocess_candidate(const fs::path& input,Stage& output,uint64_t total,int level,const string& codec,const Options& opt){
  if(!opt.rng&&!opt.loss)return;
- Stage work(output.parent_path());auto name=input.filename().u8string();auto transformed=work.dir/"transformed",seed=work.dir/"seed",candidate=work.dir/"candidate";
+ Stage work(output.parent());Stage inner(output.parent());Stage wrapper(output.parent());auto name=input.filename().u8string();auto transformed=work.dir/"transformed",candidate=wrapper.path;
  ifstream in(input,ios::binary);ofstream out(transformed,ios::binary);if(!in||!out)fail("Cannot open preprocessing copy");uint64_t changed=0,limit=budget(total,opt.loss);uint32_t c=~0u;
  for(uint64_t off=0;off<total;){B b(min<uint64_t>(CHUNK,total-off));read(in,b.data(),b.size());
  // Opt-in byte quantization: only interior bytes; preserve length. No format safety guarantee.
  for(size_t j=0;j<b.size()&&changed<limit;++j){uint64_t at=off+j;if(at<4096||total-at<=4096)continue;char q=char(ubyte(b[j])&0xf0);if(q!=b[j]){b[j]=q;++changed;}}
  c=crc(c,b.data(),b.size());shuffle_block(b,off,total,opt.rng);write(out,b.data(),b.size());off+=b.size();}
  out.close();if(!out||in.peek()!=EOF||in.bad())fail("Preprocessing copy failed");
- if(opt.ultimate)ultimate_pack(transformed,seed,total,level,opt,name);else{ifstream f(transformed,ios::binary);ofstream o(seed,ios::binary);pack(f,o,name,total,level,codec,opt);o.close();if(!o)fail("Preprocessing seed write failed");}
- ofstream o(candidate,ios::binary);write(o,"RNG\24",4);put(o,name.size());write(o,name.data(),name.size());put(o,total);put(o,opt.rng);put(o,changed);putcrc(o,~c);ifstream f(seed,ios::binary);o<<f.rdbuf();o.close();if(!o||f.bad())fail("Preprocessing wrapper failed");
+ if(opt.ultimate)ultimate_pack(transformed,inner,total,level,opt,name);else{ifstream f(transformed,ios::binary);ofstream o(inner.path,ios::binary);pack(f,o,name,total,level,codec,opt);o.close();if(!o)fail("Preprocessing seed write failed");}
+ ofstream o(candidate,ios::binary);write(o,"RNG\24",4);put(o,name.size());write(o,name.data(),name.size());put(o,total);put(o,opt.rng);put(o,changed);putcrc(o,~c);ifstream f(inner.path,ios::binary);o<<f.rdbuf();o.close();if(!o||f.bad())fail("Preprocessing wrapper failed");f.close();
  cerr<<"Preprocessing candidate: "<<fs::file_size(candidate)<<" bytes; changed bytes: "<<changed<<" / "<<limit<<"\n";
- if(fs::file_size(candidate)<fs::file_size(output)){fs::copy_file(candidate,output,fs::copy_options::overwrite_existing);cerr<<"Preprocessing accepted\n";}else cerr<<"Preprocessing rejected: no size improvement\n";
+ if(fs::file_size(candidate)<fs::file_size(output.path)){output.select(wrapper);cerr<<"Preprocessing accepted\n";}else cerr<<"Preprocessing rejected: no size improvement\n";
 }
 
 #endif
-int run(vector<string> a){auto started=chrono::steady_clock::now();try{Options opt; bool ht=false,hm=false,hd=false; for(size_t j=1;j<a.size();){if(a[j]=="--minify"||a[j]=="--rng"||a[j]=="--lossy"){if(j+1>=a.size())fail("Missing preprocessing value");if(a[j]=="--minify"){opt.minify=a[j+1];if(opt.minify!="off"&&opt.minify!="reversible"&&opt.minify!="metadata")fail("Minify must be off, reversible or metadata");}else if(a[j]=="--rng")opt.rng=percent_units(a[j+1],1000);else opt.loss=percent_units(a[j+1],100000);a.erase(a.begin()+j,a.begin()+j+2);continue;}if(a[j]=="--native-lz4"||a[j]=="--native-zstd"||a[j]=="--native-xz"){if(!opt.native.empty())fail("Duplicate native chain");opt.native=a[j].substr(2);opt.ultimate=true;a.erase(a.begin()+j);continue;}if(a[j]=="--depth"){if(hd||j+1>=a.size())fail("Missing or duplicate depth");size_t k;auto v=stoul(a[j+1],&k);if(k!=a[j+1].size()||v<2||v>8)fail("Depth must be 2..8");opt.depth=unsigned(v);hd=true;a.erase(a.begin()+j,a.begin()+j+2);continue;}if(a[j]=="--ultimate"){opt.ultimate=true;a.erase(a.begin()+j);continue;}if(a[j]=="--exhaustive"){opt.exhaustive=true;a.erase(a.begin()+j);continue;}if(a[j]=="--progress"){opt.progress=true;a.erase(a.begin()+j);continue;}if(a[j]=="--threads"||a[j]=="--memory"){bool t=a[j]=="--threads";if(j+1>=a.size()||(t?ht:hm))fail("Missing or duplicate resource option");size_t k;auto v=stoull(a[j+1],&k);if(k!=a[j+1].size()||!v||v>(t?256:1048576))fail("Invalid resource option");if(t){opt.threads=unsigned(v);ht=true;}else{opt.memory=v;hm=true;}a.erase(a.begin()+j,a.begin()+j+2);continue;}++j;}size_t argc=a.size();if(argc==2&&(a[1]=="--version")){cout<<"RNGSeed 4.0\n";return 0;}
+#ifdef ENCODER
+#include "aio.hpp"
+#endif
+int run(vector<string> a){auto started=chrono::steady_clock::now();try{
+if(a.size()>1&&a[1]=="--inspect-dictionary"){
+ if(a.size()!=3&&(a.size()!=4||a[3]!="--all-patterns"))fail("Usage: --inspect-dictionary DICTIONARY [--all-patterns]");
+ pat::inspect_dictionary(fs::u8path(a[2]),a.size()==4);return 0;
+}
+#ifdef ENCODER
+if(a.size()>1&&a[1]=="--aio"){aio::run_aio(a);return 0;}
+if(a.size()>1&&a[1]=="--make-dictionary"){
+ if(a.size()<4)fail("Usage: rngenc --make-dictionary DICTIONARY [--dict-limit-kib N] [--dict-raw] FILE [FILE ...]");
+ bool raw=false,limit_set=false;size_t kib=1024;vector<string> files;
+ for(size_t j=3;j<a.size();++j){
+  if(a[j]=="--dict-raw"){if(raw)fail("Duplicate --dict-raw");raw=true;}
+  else if(a[j]=="--dict-limit-kib"){if(limit_set||j+1>=a.size())fail("Missing or duplicate dictionary limit");size_t k=0;auto n=stoull(a[++j],&k);if(k!=a[j].size()||n<16||n>32768)fail("Dictionary limit must be 16..32768 KiB");kib=size_t(n);limit_set=true;}
+  else if(a[j]=="--"){files.insert(files.end(),a.begin()+j+1,a.end());break;}
+  else files.push_back(a[j]);
+ }
+ if(files.empty())fail("No dictionary source files");
+ if(raw)pat::build_raw_dictionary(fs::u8path(a[2]),files,(limit_set?kib:32768)*1024);
+ else pat::build_smart_dictionary(fs::u8path(a[2]),files,kib*1024);
+ return 0;
+}
+#endif
+Options opt; bool ht=false,hm=false,hd=false; for(size_t j=1;j<a.size();){
+if(a[j]=="--dictionary"){if(!opt.dictionary.empty()||j+1>=a.size())fail("Missing or duplicate dictionary");opt.dictionary=fs::u8path(a[j+1]);if(opt.dictionary.empty())fail("Empty dictionary path");a.erase(a.begin()+j,a.begin()+j+2);continue;}
+if(a[j]=="--fast-patterns"){opt.fast_patterns=true;a.erase(a.begin()+j);continue;}
+if(a[j]=="--print-seed"){opt.print_seed=true;a.erase(a.begin()+j);continue;}
+if(a[j]=="--no-patterns"){opt.no_patterns=true;a.erase(a.begin()+j);continue;}
+if(a[j]=="--short"){if(opt.short_limit||j+1>=a.size())fail("Usage: --short MAX_CHARACTERS");size_t k;auto n=stoull(a[j+1],&k);if(k!=a[j+1].size()||n<16||n>30000)fail("Short seed limit must be 16..30000");opt.short_limit=n;a.erase(a.begin()+j,a.begin()+j+2);continue;}
+if(a[j]=="--minify"||a[j]=="--rng"||a[j]=="--lossy"){if(j+1>=a.size())fail("Missing preprocessing value");if(a[j]=="--minify"){opt.minify=a[j+1];if(opt.minify!="off"&&opt.minify!="reversible"&&opt.minify!="metadata")fail("Minify must be off, reversible or metadata");}else if(a[j]=="--rng")opt.rng=percent_units(a[j+1],1000);else opt.loss=percent_units(a[j+1],100000);a.erase(a.begin()+j,a.begin()+j+2);continue;}if(a[j]=="--native-lz4"||a[j]=="--native-zstd"||a[j]=="--native-xz"){if(!opt.native.empty())fail("Duplicate native chain");opt.native=a[j].substr(2);opt.ultimate=true;a.erase(a.begin()+j);continue;}if(a[j]=="--depth"){if(hd||j+1>=a.size())fail("Missing or duplicate depth");size_t k;auto v=stoul(a[j+1],&k);if(k!=a[j+1].size()||v<2||v>8)fail("Depth must be 2..8");opt.depth=unsigned(v);hd=true;a.erase(a.begin()+j,a.begin()+j+2);continue;}if(a[j]=="--ultimate"){opt.ultimate=true;a.erase(a.begin()+j);continue;}if(a[j]=="--exhaustive"){opt.exhaustive=true;a.erase(a.begin()+j);continue;}if(a[j]=="--progress"){opt.progress=true;a.erase(a.begin()+j);continue;}if(a[j]=="--threads"||a[j]=="--memory"){bool t=a[j]=="--threads";if(j+1>=a.size()||(t?ht:hm))fail("Missing or duplicate resource option");size_t k;auto v=stoull(a[j+1],&k);if(k!=a[j+1].size()||!v||v>(t?256:1048576))fail("Invalid resource option");if(t){opt.threads=unsigned(v);ht=true;}else{opt.memory=v;hm=true;}a.erase(a.begin()+j,a.begin()+j+2);continue;}++j;}size_t argc=a.size();if(argc==2&&(a[1]=="--version")){cout<<"RNGSeed " RNGSEED_VERSION "\n";return 0;}if(opt.progress)cerr<<"RNGSeed " RNGSEED_VERSION " (pattern engine; unique-stage publication)\n";
 #ifdef ENCODER
 if (argc<3) {
-    fail("Usage: rngenc FILE LEVEL [--file SEEDFILE] [--codec auto|lz4|zstd|lzma2|raw|procedural|hybrid|context]");
+    fail("Usage: rngenc FILE LEVEL [--file SEEDFILE] [--codec auto|lz4|zstd|lzma2|raw|procedural|hybrid|context|patterns|patterns-fast] [--dictionary FILE] [--short N] [--print-seed] [--fast-patterns] [--no-patterns]");
 }
-size_t pos;int level=stoi(a[2],&pos);if(pos!=a[2].size()||level<0||level>20)fail("Level must be 0..20");string codec="auto";fs::path dest;bool hasfile=false,hascodec=false;for(size_t j=3;j<argc;j+=2){if(j+1>=argc)fail("Missing option value");if(a[j]=="--file"&&!hasfile){dest=fs::u8path(a[j+1]);hasfile=true;}else if(a[j]=="--codec"&&!hascodec){codec=a[j+1];hascodec=true;}else fail("Unknown or duplicate option");}if(codec!="auto"&&codec!="lz4"&&codec!="zstd"&&codec!="lzma2"&&codec!="raw"&&codec!="procedural"&&codec!="hybrid"&&codec!="context")fail("Unknown codec");auto input=fs::u8path(a[1]);auto total=fs::file_size(input);auto original_hash=filehash(input);ifstream i(input,ios::binary);if(!i)fail("Cannot open input");Stage s(hasfile?dest.parent_path():fs::temp_directory_path());if(opt.ultimate){if(codec!="auto")fail("Ultimate requires AUTO");i.close();ultimate_pack(input,s.path,total,level,opt);}else{ofstream o(s.path,ios::binary);pack(i,o,input.filename().u8string(),total,level,codec,opt);o.close();if(!o)fail("Write failed");}if(opt.minify=="reversible"&&!opt.ultimate&&codec=="auto"&&level>0){Stage mini(s.dir);Options m=opt;m.ultimate=true;ultimate_pack(input,mini.path,total,level,m);if(fs::file_size(mini.path)<fs::file_size(s.path))fs::copy_file(mini.path,s.path,fs::copy_options::overwrite_existing);}if(opt.minify=="metadata"){metadata_candidate(input,s.path,total,level,codec,opt);if(opt.rng)cerr<<"Metadata mode skips raw shuffling and quantization\n";}else preprocess_candidate(input,s.path,total,level,codec,opt);{ifstream seed(s.path,ios::binary);auto inner=header(seed);HashBuffer buf;ostream sink(&buf);restore(seed,sink,inner,opt);if(!sink||buf.count!=inner.total)fail("Reconstruction verification failed");auto expected=buf.hash.finish();if(filehash(input)!=original_hash||fs::file_size(input)!=total)fail("Input changed during encoding");if(!opt.loss&&(expected!=original_hash||inner.total!=total))fail("Lossless SHA-256 mismatch");seed.close();Stage envelope(s.dir);ofstream o(envelope.path,ios::binary);write(o,"RNG\27",4);put(o,inner.name.size());write(o,inner.name.data(),inner.name.size());put(o,inner.total);put(o,total);write(o,reinterpret_cast<const char*>(original_hash.data()),32);write(o,reinterpret_cast<const char*>(expected.data()),32);auto mc=crc(~0u,reinterpret_cast<const char*>(original_hash.data()),32);putcrc(o,~crc(mc,reinterpret_cast<const char*>(expected.data()),32));ifstream f(s.path,ios::binary);o<<f.rdbuf();o.close();if(!o||f.bad())fail("SHA envelope write failed");f.close();fs::copy_file(envelope.path,s.path,fs::copy_options::overwrite_existing);}auto size=fs::file_size(s.path);if(hasfile)s.publish(dest);else{ifstream b(s.path,ios::binary);encode(b,cout);}cerr<<total<<" original bytes; "<<size<<" binary seed bytes\n";if(total)cerr<<fixed<<setprecision(2)<<"Size reduction: "<<100.0*(1.0-double(size)/double(total))<<"%\n";
+size_t pos;
+int level=stoi(a[2],&pos);
+if(pos!=a[2].size()||level<0||level>20)fail("Level must be 0..20");
+string codec="auto";
+fs::path dest;
+bool hasfile=false,hascodec=false;
+for(size_t j=3;j<argc;j+=2){
+ if(j+1>=argc)fail("Missing option value");
+ if(a[j]=="--file"&&!hasfile){dest=fs::u8path(a[j+1]);hasfile=true;}
+ else if(a[j]=="--codec"&&!hascodec){codec=a[j+1];hascodec=true;}
+ else fail("Unknown or duplicate option");
+}
+if(codec!="auto"&&codec!="lz4"&&codec!="zstd"&&codec!="lzma2"&&codec!="raw"&&
+   codec!="procedural"&&codec!="hybrid"&&codec!="context"&&codec!="patterns"&&codec!="patterns-fast")fail("Unknown codec");
+bool fast_only=codec=="patterns-fast";
+bool force_patterns=codec=="patterns"||fast_only;
+bool manual_patterns=!force_patterns&&codec!="auto"&&(opt.fast_patterns||!opt.dictionary.empty());
+if(opt.fast_patterns&&!manual_patterns)fail("--fast-patterns is for a manual codec; select patterns-fast for pattern-only encoding");
+if((force_patterns||manual_patterns)&&(opt.ultimate||opt.loss||opt.rng||opt.minify!="off"||opt.no_patterns))
+ fail("Pattern/manual-pattern mode is lossless; turn off Ultimate, preprocessing and --no-patterns");
+if(!opt.dictionary.empty()&&(opt.no_patterns||!opt.native.empty()||(codec=="auto"&&!level)))
+ fail("Shared dictionary requires AUTO level 1+, patterns-fast, patterns or a compatible manual codec");
+if((force_patterns||manual_patterns)&&opt.memory<128)fail("Pattern engine needs at least 128 MiB");
+if(opt.short_limit&&opt.loss)fail("Short seed mode is lossless");
+if(opt.print_seed&&!opt.short_limit)fail("--print-seed requires --short N to bound console output");
+auto input=fs::u8path(a[1]);
+if(hasfile)require_new_output(dest);
+auto total=fs::file_size(input);
+auto original_hash=filehash(input);
+ifstream i(input,ios::binary);
+if(!i)fail("Cannot open input");
+Stage s(hasfile?dest.parent_path():fs::temp_directory_path());
+Stage envelope(s.parent());
+if(!force_patterns){
+if(opt.ultimate){
+ if(codec!="auto")fail("Ultimate requires AUTO");
+ i.close();
+ ultimate_pack(input,s,total,level,opt);
+}else{
+ ofstream o(s.path,ios::binary);
+ if(!o)fail("Cannot open private seed stage: "+s.path.u8string());
+ pack(i,o,input.filename().u8string(),total,level,codec,opt);
+ o.close();
+ if(!o)fail("Write failed");
+ i.close();
+}
+if(opt.minify=="reversible"&&!opt.ultimate&&codec=="auto"&&level>0){
+ Stage mini(s.parent());
+ Options m=opt;m.ultimate=true;
+ ultimate_pack(input,mini,total,level,m);
+ if(fs::file_size(mini.path)<fs::file_size(s.path))s.select(mini);
+}
+if(opt.minify=="metadata"){
+ metadata_candidate(input,s,total,level,codec,opt);
+ if(opt.rng)cerr<<"Metadata mode skips raw shuffling and quantization\n";
+}else preprocess_candidate(input,s,total,level,codec,opt);
+
+// Build the verified SHA envelope as a separate, fresh file. Never copy it
+// over the inner seed. Both streams are closed before final publication.
+{
+ ifstream seed(s.path,ios::binary);
+ if(!seed)fail("Cannot open inner seed for verification");
+ auto inner=header(seed);
+ HashBuffer buf;ostream sink(&buf);
+ restore(seed,sink,inner,opt);
+ if(!sink||buf.count!=inner.total)fail("Reconstruction verification failed");
+ auto expected=buf.hash.finish();
+ if(filehash(input)!=original_hash||fs::file_size(input)!=total)fail("Input changed during encoding");
+ if(!opt.loss&&(expected!=original_hash||inner.total!=total))fail("Lossless SHA-256 mismatch");
+ seed.close();
+ ofstream o(envelope.path,ios::binary);
+ if(!o)fail("Cannot open fresh SHA envelope: "+envelope.path.u8string());
+ write(o,"RNG\27",4);
+ put(o,inner.name.size());write(o,inner.name.data(),inner.name.size());
+ put(o,inner.total);put(o,total);
+ write(o,reinterpret_cast<const char*>(original_hash.data()),32);
+ write(o,reinterpret_cast<const char*>(expected.data()),32);
+ auto mc=crc(~0u,reinterpret_cast<const char*>(original_hash.data()),32);
+ putcrc(o,~crc(mc,reinterpret_cast<const char*>(expected.data()),32));
+ ifstream f(s.path,ios::binary);
+ if(!f)fail("Cannot open inner seed for SHA envelope");
+ o<<f.rdbuf();
+ o.close();
+ if(!o||f.bad())fail("SHA envelope write failed");
+ f.close();
+}
+} // legacy AUTO/manual/Ultimate candidate
+
+Stage winner(s.parent());
+bool pattern_won=false;
+bool try_patterns=force_patterns||manual_patterns||(!opt.no_patterns&&codec=="auto"&&opt.native.empty()&&
+                    (level>=6||(level>0&&(!opt.dictionary.empty()||opt.short_limit))));
+if(try_patterns){
+ bool fast=fast_only||manual_patterns;
+ if(fast)cerr<<"Fast pattern path: one recipe pass, no transform or seeded brute-force search\n";
+ auto run_pattern=[&](const B& dict,bool prefer_equal=false){
+  Stage candidate(winner.parent());
+  ifstream f(input,ios::binary);ofstream out(candidate.path,ios::binary);
+  if(!f||!out)fail("Cannot open pattern stage");
+  bool used=pat::pack(f,out,input.filename().u8string(),total,level,dict,opt,fast);
+  out.close();if(!out)fail("Pattern stage write failed");f.close();
+  // The fast pass can discover that no dictionary reference was useful.
+  // Drop the unused digest without repeating the recipe search. Use a fresh
+  // stage rather than reopening/truncating the candidate.
+  if(fast&&!dict.empty()&&!used){
+   Stage independent(winner.parent());
+   ifstream src(candidate.path,ios::binary);auto h=header(src);
+   if(src.get()!=1)fail("Invalid fast dictionary header");
+   char digest[32];read(src,digest,sizeof(digest));
+   ofstream dst(independent.path,ios::binary);
+   write(dst,"RNG\30",4);put(dst,h.name.size());write(dst,h.name.data(),h.name.size());put(dst,h.total);dst.put(0);
+   dst<<src.rdbuf();dst.close();if(!dst||src.bad())fail("Cannot remove unused dictionary digest");src.close();
+   candidate.select(independent);
+   cerr<<"No dictionary references; emitted self-contained seed\n";
+  }
+  auto size=fs::file_size(candidate.path);
+  cerr<<(dict.empty()?"Self-contained pattern":"Shared pattern")<<" candidate: "<<size<<" bytes\n";
+  if((pattern_won&&(size>fs::file_size(winner.path)||(size==fs::file_size(winner.path)&&!prefer_equal)))||
+     (!force_patterns&&!pattern_won&&size>=fs::file_size(envelope.path)))return used;
+  ifstream test(candidate.path,ios::binary);auto h=header(test);
+  HashBuffer buf;ostream sink(&buf);restore(test,sink,h,opt);test.close();
+  if(!sink||buf.count!=total||buf.hash.finish()!=original_hash||
+     filehash(input)!=original_hash||fs::file_size(input)!=total)fail("Pattern verification failed");
+  winner.select(candidate);pattern_won=true;return used;
+ };
+ if(force_patterns||manual_patterns||opt.memory>=128){
+  if(fast){
+   bool smart=false;auto dict=pat::dictionary(opt.dictionary,&smart);
+   bool used=run_pattern(dict);
+   if(smart&&used){cerr<<"Checking independent fast seed: shared lookup must save complete seed bytes\n";run_pattern({},true);}
+  }
+  else {run_pattern({});if(!opt.dictionary.empty())run_pattern(pat::dictionary(opt.dictionary));}
+ }else cerr<<"Pattern search skipped: 128 MiB minimum memory\n";
+}
+auto& final=pattern_won?winner:envelope;
+auto size=fs::file_size(final.path);
+if(size>UINT64_MAX/4)fail("Seed too large for printable length calculation");
+uint64_t chars=3+(size*4+2)/3;
+cerr<<"Selected "<<(pattern_won?"pattern schema":"legacy SHA envelope")<<"; printable seed: "<<chars<<" characters\n";
+if(opt.short_limit&&chars>opt.short_limit)
+ fail("Shortest candidate is "+to_string(chars)+" characters; requested limit is "+to_string(opt.short_limit)+". No output created.");
+if(hasfile){
+ cerr<<"Publishing verified seed\n";
+ if(opt.print_seed){
+  ifstream b(final.path,ios::binary);if(!b)fail("Cannot open verified seed");
+  ostringstream printable;encode(b,printable,pattern_won?"RO.":"RN.");b.close();
+  final.publish(dest);cout<<printable.str();if(!cout)fail("Cannot print seed");
+ }else final.publish(dest);
+}else{
+ ifstream b(final.path,ios::binary);
+ if(!b)fail("Cannot open verified seed");
+ encode(b,cout,pattern_won?"RO.":"RN.");
+}
+cerr<<total<<" original bytes; "<<size<<" binary seed bytes\n";
+if(total)cerr<<fixed<<setprecision(2)<<"Size reduction: "<<100.0*(1.0-double(size)/double(total))<<"%\n";
 #else
+if(opt.fast_patterns||opt.print_seed)fail("Encoder-only option");
 if (argc<2) {
     fail("Usage: rnggen SEED | --file SEEDFILE [--output FILE]");
 }
 bool verify=a[1]=="--verify", inspect=a[1]=="--inspect";
 if(verify||inspect){a.erase(a.begin()+1);--argc;if(argc<2)fail("Missing seed");}
-size_t j=1;ifstream f;istringstream b;istream* i;if(a[j]=="--file"){if(argc<3)fail("Missing seed file");f.open(fs::u8path(a[2]),ios::binary);if(!f)fail("Cannot open seed");i=&f;j=3;}else{b.str(decode(a[j++]));i=&b;}auto h=header(*i);if(inspect||verify){if(j!=argc)fail("Unexpected argument");if(inspect){cout<<"Format: RNG v"<<h.version<<"\nFilename: "<<h.name<<"\nStored output bytes: "<<h.total<<"\n";if(h.version==23){auto original_size=get(*i);Sha256::Digest a{},b{};read(*i,reinterpret_cast<char*>(a.data()),32);read(*i,reinterpret_cast<char*>(b.data()),32);cout<<"Original bytes: "<<original_size<<"\nOriginal SHA-256: "<<hexhash(a)<<"\nExpected SHA-256: "<<hexhash(b)<<"\n";getcrc(*i);h=header(*i);cout<<"Inner format: RNG v"<<h.version<<"\n";}if(h.version==21){auto removed=get(*i);cout<<"Removed metadata bytes: "<<removed<<"\nReconstructed bytes: "<<h.total<<"\n";}if(h.version==20){auto units=get(*i),changed=get(*i);cout<<"Shuffle budget units (0.0001%): "<<units<<"\nChanged bytes: "<<changed<<"\n";}return 0;}struct NullBuffer:streambuf{streamsize xsputn(const char*,streamsize n) override{return n;} int overflow(int c) override{return traits_type::not_eof(c);}} nb;ostream sink(&nb);restore(*i,sink,h,opt);cout<<(h.version==23?"Seed verified (SHA-256 and inner integrity)\n":"Seed verified (legacy integrity)\n");return 0;}auto dest=fs::u8path(h.name);if(j<argc){if(argc!=j+2||a[j]!="--output")fail("Expected --output FILE");dest=fs::u8path(a[j+1]);}Stage s(dest.parent_path());ofstream o(s.path,ios::binary);restore(*i,o,h,opt);o.close();if(!o)fail("Write failed");s.publish(dest);cerr<<"Restored "<<dest.u8string()<<" ("<<h.total<<" bytes)\n";
+size_t j=1;ifstream f;istringstream b;istream* i;if(a[j]=="--file"){if(argc<3)fail("Missing seed file");f.open(fs::u8path(a[2]),ios::binary);if(!f)fail("Cannot open seed");i=&f;j=3;}else{b.str(decode(a[j++]));i=&b;}auto h=header(*i);if(inspect||verify){if(j!=argc)fail("Unexpected argument");if(inspect){cout<<"Format: RNG v"<<h.version<<"\nFilename: "<<h.name<<"\nStored output bytes: "<<h.total<<"\n";if(h.version==23){auto original_size=get(*i);Sha256::Digest a{},b{};read(*i,reinterpret_cast<char*>(a.data()),32);read(*i,reinterpret_cast<char*>(b.data()),32);cout<<"Original bytes: "<<original_size<<"\nOriginal SHA-256: "<<hexhash(a)<<"\nExpected SHA-256: "<<hexhash(b)<<"\n";getcrc(*i);h=header(*i);cout<<"Inner format: RNG v"<<h.version<<"\n";}if(h.version==24){int flags=i->get();if(flags<0||flags>1)fail("Invalid pattern flags");cout<<"Pattern schema: lossless SHA-256\n";if(flags){Sha256::Digest d{};read(*i,reinterpret_cast<char*>(d.data()),d.size());cout<<"Shared dictionary SHA-256: "<<hexhash(d)<<"\n";}else cout<<"Self-contained dictionary\n";}if(h.version==21){auto removed=get(*i);cout<<"Removed metadata bytes: "<<removed<<"\nReconstructed bytes: "<<h.total<<"\n";}if(h.version==20){auto units=get(*i),changed=get(*i);cout<<"Shuffle budget units (0.0001%): "<<units<<"\nChanged bytes: "<<changed<<"\n";}return 0;}struct NullBuffer:streambuf{streamsize xsputn(const char*,streamsize n) override{return n;} int overflow(int c) override{return traits_type::not_eof(c);}} nb;ostream sink(&nb);restore(*i,sink,h,opt);cout<<((h.version==23||h.version==24)?"Seed verified (SHA-256 and inner integrity)\n":"Seed verified (legacy integrity)\n");return 0;}auto dest=fs::u8path(h.name);if(j<argc){if(argc!=j+2||a[j]!="--output")fail("Expected --output FILE");dest=fs::u8path(a[j+1]);}require_new_output(dest);Stage s(dest.parent_path());ofstream o(s.path,ios::binary);restore(*i,o,h,opt);o.close();if(!o)fail("Write failed");s.publish(dest);cerr<<"Restored "<<dest.u8string()<<" ("<<h.total<<" bytes)\n";
 #endif
 if(opt.progress){double sec=chrono::duration<double>(chrono::steady_clock::now()-started).count();cerr<<fixed<<setprecision(3)<<"Elapsed: "<<sec<<" seconds\n";}return 0;}catch(const exception& e){cerr<<"Error: "<<e.what()<<'\n';return 1;}}
 #ifdef _WIN32

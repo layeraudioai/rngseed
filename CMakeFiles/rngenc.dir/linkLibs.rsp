@@ -1,0 +1,1 @@
+ "C:/Users/carel/Scoop/apps/msys2/2024-05-07/mingw64/lib/liblz4.a" "C:/Users/carel/Scoop/apps/msys2/2024-05-07/mingw64/lib/libzstd.a" "C:/Users/carel/Scoop/apps/msys2/2024-05-07/mingw64/lib/liblzma.a" "C:/Users/carel/Scoop/apps/msys2/2024-05-07/mingw64/lib/libxxhash.a" -lkernel32 -luser32 -lgdi32 -lwinspool -lshell32 -lole32 -loleaut32 -luuid -lcomdlg32 -ladvapi32 

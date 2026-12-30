@@ -1,0 +1,1096 @@
+--- 4.0.2/rng.cpp
++++ 4.1/rng.cpp
+@@ -37,8 +37,8 @@
+ uint32_t getcrc(istream& i){uint32_t c=0;for(int j=0;j<4;j++){int x=i.get();if(x<0)fail("Missing checksum");c|=uint32_t(x)<<(8*j);}return c;}
+ #include "sha256.hpp"
+ const string alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+-void encode(istream& i,ostream& o){o<<"RN.";unsigned v=0;int bits=0;char x;while(i.get(x)){v=(v<<8)|static_cast<unsigned char>(x);bits+=8;while(bits>=6){bits-=6;o.put(alphabet[(v>>bits)&63]);}}if(!i.eof())fail("Read failed");if(bits)o.put(alphabet[(v<<(6-bits))&63]);o.put('\n');if(!o)fail("Write failed");}
+-string decode(const string& s){if(s.substr(0,3)!="R1."&&s.substr(0,3)!="R2."&&s.substr(0,3)!="R3."&&s.substr(0,3)!="R4."&&s.substr(0,3)!="R5."&&s.substr(0,3)!="R6."&&s.substr(0,3)!="R7."&&s.substr(0,3)!="R8."&&s.substr(0,3)!="R9."&&s.substr(0,3)!="RA."&&s.substr(0,3)!="RB."&&s.substr(0,3)!="RC."&&s.substr(0,3)!="RD."&&s.substr(0,3)!="RE."&&s.substr(0,3)!="RF."&&s.substr(0,3)!="RG."&&s.substr(0,3)!="RH."&&s.substr(0,3)!="RI."&&s.substr(0,3)!="RJ."&&s.substr(0,3)!="RK."&&s.substr(0,3)!="RL."&&s.substr(0,3)!="RM."&&s.substr(0,3)!="RN.")fail("Invalid seed prefix");string b;unsigned v=0;int bits=0;for(size_t j=3;j<s.size();j++){auto k=alphabet.find(s[j]);if(k==string::npos)fail("Invalid seed character");v=(v<<6)|unsigned(k);bits+=6;if(bits>=8){bits-=8;b+=char(v>>bits);}}if(bits==6||(bits&&(v&((1u<<bits)-1))))fail("Invalid seed padding");return b;}
++void encode(istream& i,ostream& o,const char* prefix="RN."){o<<prefix;unsigned v=0;int bits=0;char x;while(i.get(x)){v=(v<<8)|static_cast<unsigned char>(x);bits+=8;while(bits>=6){bits-=6;o.put(alphabet[(v>>bits)&63]);}}if(!i.eof())fail("Read failed");if(bits)o.put(alphabet[(v<<(6-bits))&63]);o.put('\n');if(!o)fail("Write failed");}
++string decode(const string& s){if(s.substr(0,3)!="R1."&&s.substr(0,3)!="R2."&&s.substr(0,3)!="R3."&&s.substr(0,3)!="R4."&&s.substr(0,3)!="R5."&&s.substr(0,3)!="R6."&&s.substr(0,3)!="R7."&&s.substr(0,3)!="R8."&&s.substr(0,3)!="R9."&&s.substr(0,3)!="RA."&&s.substr(0,3)!="RB."&&s.substr(0,3)!="RC."&&s.substr(0,3)!="RD."&&s.substr(0,3)!="RE."&&s.substr(0,3)!="RF."&&s.substr(0,3)!="RG."&&s.substr(0,3)!="RH."&&s.substr(0,3)!="RI."&&s.substr(0,3)!="RJ."&&s.substr(0,3)!="RK."&&s.substr(0,3)!="RL."&&s.substr(0,3)!="RM."&&s.substr(0,3)!="RN."&&s.substr(0,3)!="RO.")fail("Invalid seed prefix");string b;unsigned v=0;int bits=0;for(size_t j=3;j<s.size();j++){auto k=alphabet.find(s[j]);if(k==string::npos)fail("Invalid seed character");v=(v<<6)|unsigned(k);bits+=6;if(bits>=8){bits-=8;b+=char(v>>bits);}}if(bits==6||(bits&&(v&((1u<<bits)-1))))fail("Invalid seed padding");return b;}
+ #include "staging.hpp"
+ using rngstage::Stage;
+ using rngstage::require_new_output;
+@@ -57,7 +57,7 @@
+  int cap=min(n-1,level*256);vector<int> pi(n);for(int j=1;j<n;j++){int k=pi[j-1];while(k&&src[j]!=src[k])k=pi[k-1];if(src[j]==src[k])++k;pi[j]=k;}int period=n-pi[n-1];if(period<=cap){copy_n(src.data(),period,tmp.data());consider(period,6);}
+ }
+ #include "hybrid.hpp"
+-struct Options { unsigned threads= max(1u,min(8u,thread::hardware_concurrency())); uint64_t memory=1024; bool progress=false; bool exhaustive=false; bool ultimate=false; unsigned depth=2; string native; string minify="off"; uint64_t rng=0,loss=0; size_t block_size=CHUNK; bool shared=false; };
++struct Options { unsigned threads= max(1u,min(8u,thread::hardware_concurrency())); uint64_t memory=1024; bool progress=false; bool exhaustive=false; bool ultimate=false; unsigned depth=2; string native; string minify="off"; uint64_t rng=0,loss=0; size_t block_size=CHUNK; bool shared=false; bool no_patterns=false; uint64_t short_limit=0; fs::path dictionary; };
+ uint64_t percent_units(const string& s,uint64_t maxval){
+  if(s.empty()||s.find_first_not_of("0123456789.")!=string::npos)fail("Invalid percentage");
+  auto dot=s.find('.');string a=s.substr(0,dot),b=dot==string::npos?"":s.substr(dot+1);if(a.empty()||b.size()>4||b.find('.')!=string::npos||a.size()>3)fail("Invalid percentage precision");while(b.size()<4)b+='0';auto v=stoull(a)*10000+stoull(b);if(v>maxval)fail("Percentage out of range");return v;
+@@ -177,7 +177,7 @@
+  while(total){size_t n=min<uint64_t>(opt.block_size,total);B src(n);read(i,src.data(),n);if(opt.exhaustive&&level>=13&&codec=="auto"&&n==CHUNK){uint64_t hash=0;for(size_t j=0;j<n;++j){hash=(hash<<1)+uint64_t(ubyte(src[j]))*0x9e3779b97f4a7c15ULL;if(j>=1024*1024&&(hash&0x1fffff)==0){size_t cut=j+1;i.seekg(-static_cast<streamoff>(n-cut),ios::cur);if(!i)fail("Cannot seek input");n=cut;src.resize(n);break;}}}c=crc(c,src.data(),n);uint64_t distance=0; if(level&&codec=="auto"){for(auto it=history.rbegin();it!=history.rend();++it){if(it->second==src){distance=index-it->first;break;}}} B dict;if(!distance&&level>=13&&codec=="auto"&&!history.empty()){const auto& prev=history.back().second;dict.assign(prev.end()-min<size_t>(prev.size(),131072),prev.end());} B patch;if(!distance&&level>=6&&codec=="auto"&&!history.empty())patch=partial(src,history.back().second); if(level&&codec=="auto"){history.emplace_back(index,src);history_bytes+=src.size();while(history.size()>(opt.shared?255u:8u)||history_bytes>32u*1024*1024){history_bytes-=history.front().second.size();history.pop_front();}} ++index; if(distance){q.push_back(async(launch::deferred,[distance,n]{return Block{9,B{char(distance)},n};}));}else{q.push_back(async(count==1?launch::deferred:launch::async,[src=move(src),patch=move(patch),dict=move(dict),level,codec,exhaustive=opt.exhaustive,zcap,lcap]() mutable {B candidate;if(!dict.empty()){auto ctx=ZSTD_createCCtx();if(!ctx)fail("Cannot allocate dictionary encoder");candidate.resize(ZSTD_compressBound(src.size()));auto z=ZSTD_compress_usingDict(ctx,candidate.data(),candidate.size(),src.data(),src.size(),dict.data(),dict.size(),min(zcap,level>=19?19:9));ZSTD_freeCCtx(ctx);if(ZSTD_isError(z)||z>=src.size())candidate.clear();else candidate.resize(z);}auto b=compress_block(move(src),level,codec,exhaustive,zcap,lcap);if(!candidate.empty()&&candidate.size()<b.data.size())b=Block{13,move(candidate),b.original};if(!patch.empty()&&patch.size()<b.data.size())return Block{10,move(patch),b.original};return b;}));}total-=n;if(q.size()>=count)drain();}while(!q.empty())drain();if(i.peek()!=EOF||i.bad())fail("Input changed or read failed");putcrc(o,~c);
+ }
+ struct Header{string name;uint64_t total;int version;uint32_t expected;};
+-Header header(istream& i){char m[4];read(i,m,4);if(string(m,3)!="RNG"||(m[3]!=1&&m[3]!=2&&m[3]!=3&&m[3]!=4&&m[3]!=5&&m[3]!=6&&m[3]!=7&&m[3]!=8&&m[3]!=9&&m[3]!=10&&m[3]!=11&&m[3]!=12&&m[3]!=13&&m[3]!=14&&m[3]!=15&&m[3]!=16&&m[3]!=17&&m[3]!=18&&m[3]!=19&&m[3]!=20&&m[3]!=21&&m[3]!=22&&m[3]!=23))fail("Unknown seed format");auto k=get(i);if(!k||k>4096)fail("Invalid filename");string name(size_t(k),'\0');read(i,name.data(),name.size());if(name=="."||name==".."||name.find_first_of("/\\:")!=string::npos||name.find('\0')!=string::npos)fail("Unsafe filename");auto n=get(i);return {name,n,m[3],m[3]==1?getcrc(i):0};}
++Header header(istream& i){char m[4];read(i,m,4);if(string(m,3)!="RNG"||(m[3]!=1&&m[3]!=2&&m[3]!=3&&m[3]!=4&&m[3]!=5&&m[3]!=6&&m[3]!=7&&m[3]!=8&&m[3]!=9&&m[3]!=10&&m[3]!=11&&m[3]!=12&&m[3]!=13&&m[3]!=14&&m[3]!=15&&m[3]!=16&&m[3]!=17&&m[3]!=18&&m[3]!=19&&m[3]!=20&&m[3]!=21&&m[3]!=22&&m[3]!=23&&m[3]!=24))fail("Unknown seed format");auto k=get(i);if(!k||k>4096)fail("Invalid filename");string name(size_t(k),'\0');read(i,name.data(),name.size());if(name=="."||name==".."||name.find_first_of("/\\:")!=string::npos||name.find('\0')!=string::npos)fail("Unsafe filename");auto n=get(i);return {name,n,m[3],m[3]==1?getcrc(i):0};}
+ B decompress_block(B src,unsigned kind,int n){size_t z=src.size();B dst(n);const char* p=src.data();
+  if(kind==1){if(LZ4_decompress_safe(src.data(),dst.data(),int(z),n)!=n)fail("Invalid LZ4 block");p=dst.data();}
+  else if(kind==2){auto frame=ZSTD_findFrameCompressedSize(src.data(),z);if(ZSTD_isError(frame)||frame!=z)fail("Invalid Zstd frame");auto ctx=ZSTD_createDCtx();if(!ctx)fail("Cannot allocate Zstd decoder");auto r=ZSTD_DCtx_setParameter(ctx,ZSTD_d_windowLogMax,24);if(!ZSTD_isError(r))r=ZSTD_decompressDCtx(ctx,dst.data(),n,src.data(),z);ZSTD_freeDCtx(ctx);if(ZSTD_isError(r)||r!=size_t(n))fail("Invalid Zstd block");p=dst.data();}
+@@ -198,9 +198,11 @@
+ void unpack(istream& i,ostream& o,Header h,const Options& opt){uint32_t c=~0u;auto left=h.total;unsigned count=workers(opt,h.version>=7?192:160);cerr<<"Decoding workers: "<<count<<"\n";deque<future<B>> q;deque<B> history;size_t history_bytes=0;Progress progress{opt.progress,h.total};auto drain=[&]{auto b=q.front().get();q.pop_front();c=crc(c,b.data(),b.size());write(o,b.data(),b.size());progress.add(b.size());if(h.version>=7){history_bytes+=b.size();history.push_back(move(b));while(history.size()>(h.version==22?255u:8u)||history_bytes>32u*1024*1024){history_bytes-=history.front().size();history.pop_front();}}};
+  while(left){auto base=h.version>=5?16:h.version==4?8:h.version==3?4:2;auto length=h.version>=11?get(i):min<uint64_t>(CHUNK,left);if(!length||length>CHUNK||length>left)fail("Invalid block length");auto tag=get(i),z=tag/base;unsigned kind=unsigned(tag%base);int n=int(length);if(!z||z>CHUNK)fail("Invalid block");if((kind==14&&h.version<12)||(kind==12&&h.version<10)||(kind==11&&h.version<9))fail("Invalid transform version");B src(z);read(i,src.data(),size_t(z));if(kind==15){if(h.version<14||z<2)fail("Invalid wrapped recipe");kind=ubyte(src[0]);if(kind==0||kind==15)fail("Invalid inner codec");B payload(src.begin()+1,src.end());auto len=ZSTD_getFrameContentSize(payload.data(),payload.size());if(len==ZSTD_CONTENTSIZE_ERROR||len==ZSTD_CONTENTSIZE_UNKNOWN||len>CHUNK||len<=z)fail("Invalid recipe length");src=decompress_block(move(payload),2,int(len));z=src.size();}if(kind==13&&h.version>=11){while(!q.empty())drain();if(history.empty())fail("Missing dictionary history");const auto& prev=history.back();size_t ds=min<size_t>(prev.size(),131072);B b(n);auto ctx=ZSTD_createDCtx();if(!ctx)fail("Cannot allocate dictionary decoder");auto frame=ZSTD_findFrameCompressedSize(src.data(),z);auto r=ZSTD_DCtx_setParameter(ctx,ZSTD_d_windowLogMax,24);if(!ZSTD_isError(r)&&frame==z)r=ZSTD_decompress_usingDict(ctx,b.data(),b.size(),src.data(),z,prev.data()+prev.size()-ds,ds);else r=0;ZSTD_freeDCtx(ctx);if(ZSTD_isError(r)||r!=size_t(n))fail("Invalid dictionary block");q.push_back(async(launch::deferred,[b=move(b)]() mutable{return move(b);}));}else if(kind==10&&h.version>=8){while(!q.empty())drain();if(history.empty())fail("Missing partial history");auto b=unpartial(src,history.back(),n);q.push_back(async(launch::deferred,[b=move(b)]() mutable{return move(b);}));}else if(kind==9&&h.version>=7){while(!q.empty())drain();if(z!=1||ubyte(src[0])==0||ubyte(src[0])>history.size())fail("Invalid block reference");B copy=history[history.size()-ubyte(src[0])];if(copy.size()!=size_t(n))fail("Invalid reference length");q.push_back(async(launch::deferred,[b=move(copy)]() mutable{return move(b);}));}else{q.push_back(async(count==1?launch::deferred:launch::async,decompress_block,move(src),kind,n));}left-=n;if(q.size()>=count)drain();}while(!q.empty())drain();if(h.version>=2)h.expected=getcrc(i);if(i.peek()!=EOF||i.bad()||~c!=h.expected)fail("Seed integrity check failed");}
+ #include "native.hpp"
++#include "patterns.hpp"
+ // Version 15 envelope: a v14 seed compressed into a second v14 seed.
+ void restore(istream& i,ostream& o,Header h,const Options& opt,unsigned depth=0){
+  if(depth>=8)fail("Chain depth limit exceeded");
++ if(h.version==24){pat::restore(i,o,h.total,opt);return;}
+  if(h.version==23){auto original_size=get(i);Sha256::Digest original{},expected{};read(i,reinterpret_cast<char*>(original.data()),32);read(i,reinterpret_cast<char*>(expected.data()),32);auto metadata_crc=getcrc(i);uint32_t mc=crc(~0u,reinterpret_cast<const char*>(original.data()),32);mc=crc(mc,reinterpret_cast<const char*>(expected.data()),32);if(~mc!=metadata_crc)fail("SHA metadata CRC mismatch");auto inner=header(i);if(inner.version==23||inner.total!=h.total||inner.name!=h.name||original_size<h.total)fail("Invalid SHA envelope");HashBuffer buf(&o);ostream checked(&buf);restore(i,checked,inner,opt,depth);if(!checked||buf.count!=h.total||buf.hash.finish()!=expected)fail("SHA-256 reconstruction mismatch");cerr<<"Original SHA-256: "<<hexhash(original)<<"\nReconstructed SHA-256: "<<hexhash(expected)<<"\nSHA-256 verified\n";return;}
+  if(h.version<15||h.version==22){unpack(i,o,h,opt);return;}
+  if(h.version==21){auto removed=get(i);if(!removed||removed>UINT64_MAX-h.total||removed>budget(h.total+removed,100000))fail("Invalid metadata removal count");auto inner=header(i);if(inner.total!=h.total||inner.name!=h.name||(inner.version>=20&&inner.version!=22))fail("Invalid metadata seed");restore(i,o,inner,opt,depth);cerr<<"Metadata removed: "<<removed<<" bytes\n";return;}
+@@ -272,10 +274,21 @@
+ }
+ 
+ #endif
+-int run(vector<string> a){auto started=chrono::steady_clock::now();try{Options opt; bool ht=false,hm=false,hd=false; for(size_t j=1;j<a.size();){if(a[j]=="--minify"||a[j]=="--rng"||a[j]=="--lossy"){if(j+1>=a.size())fail("Missing preprocessing value");if(a[j]=="--minify"){opt.minify=a[j+1];if(opt.minify!="off"&&opt.minify!="reversible"&&opt.minify!="metadata")fail("Minify must be off, reversible or metadata");}else if(a[j]=="--rng")opt.rng=percent_units(a[j+1],1000);else opt.loss=percent_units(a[j+1],100000);a.erase(a.begin()+j,a.begin()+j+2);continue;}if(a[j]=="--native-lz4"||a[j]=="--native-zstd"||a[j]=="--native-xz"){if(!opt.native.empty())fail("Duplicate native chain");opt.native=a[j].substr(2);opt.ultimate=true;a.erase(a.begin()+j);continue;}if(a[j]=="--depth"){if(hd||j+1>=a.size())fail("Missing or duplicate depth");size_t k;auto v=stoul(a[j+1],&k);if(k!=a[j+1].size()||v<2||v>8)fail("Depth must be 2..8");opt.depth=unsigned(v);hd=true;a.erase(a.begin()+j,a.begin()+j+2);continue;}if(a[j]=="--ultimate"){opt.ultimate=true;a.erase(a.begin()+j);continue;}if(a[j]=="--exhaustive"){opt.exhaustive=true;a.erase(a.begin()+j);continue;}if(a[j]=="--progress"){opt.progress=true;a.erase(a.begin()+j);continue;}if(a[j]=="--threads"||a[j]=="--memory"){bool t=a[j]=="--threads";if(j+1>=a.size()||(t?ht:hm))fail("Missing or duplicate resource option");size_t k;auto v=stoull(a[j+1],&k);if(k!=a[j+1].size()||!v||v>(t?256:1048576))fail("Invalid resource option");if(t){opt.threads=unsigned(v);ht=true;}else{opt.memory=v;hm=true;}a.erase(a.begin()+j,a.begin()+j+2);continue;}++j;}size_t argc=a.size();if(argc==2&&(a[1]=="--version")){cout<<"RNGSeed 4.0.2\n";return 0;}if(opt.progress)cerr<<"RNGSeed 4.0.2 (unique-stage publication)\n";
++int run(vector<string> a){auto started=chrono::steady_clock::now();try{
++#ifdef ENCODER
++if(a.size()>1&&a[1]=="--make-dictionary"){
++ if(a.size()<4)fail("Usage: rngenc --make-dictionary DICTIONARY FILE [FILE ...]");
++ pat::build_dictionary(fs::u8path(a[2]),vector<string>(a.begin()+3,a.end()));return 0;
++}
++#endif
++Options opt; bool ht=false,hm=false,hd=false; for(size_t j=1;j<a.size();){
++if(a[j]=="--dictionary"){if(!opt.dictionary.empty()||j+1>=a.size())fail("Missing or duplicate dictionary");opt.dictionary=fs::u8path(a[j+1]);if(opt.dictionary.empty())fail("Empty dictionary path");a.erase(a.begin()+j,a.begin()+j+2);continue;}
++if(a[j]=="--no-patterns"){opt.no_patterns=true;a.erase(a.begin()+j);continue;}
++if(a[j]=="--short"){if(opt.short_limit||j+1>=a.size())fail("Usage: --short MAX_CHARACTERS");size_t k;auto n=stoull(a[j+1],&k);if(k!=a[j+1].size()||n<16||n>30000)fail("Short seed limit must be 16..30000");opt.short_limit=n;a.erase(a.begin()+j,a.begin()+j+2);continue;}
++if(a[j]=="--minify"||a[j]=="--rng"||a[j]=="--lossy"){if(j+1>=a.size())fail("Missing preprocessing value");if(a[j]=="--minify"){opt.minify=a[j+1];if(opt.minify!="off"&&opt.minify!="reversible"&&opt.minify!="metadata")fail("Minify must be off, reversible or metadata");}else if(a[j]=="--rng")opt.rng=percent_units(a[j+1],1000);else opt.loss=percent_units(a[j+1],100000);a.erase(a.begin()+j,a.begin()+j+2);continue;}if(a[j]=="--native-lz4"||a[j]=="--native-zstd"||a[j]=="--native-xz"){if(!opt.native.empty())fail("Duplicate native chain");opt.native=a[j].substr(2);opt.ultimate=true;a.erase(a.begin()+j);continue;}if(a[j]=="--depth"){if(hd||j+1>=a.size())fail("Missing or duplicate depth");size_t k;auto v=stoul(a[j+1],&k);if(k!=a[j+1].size()||v<2||v>8)fail("Depth must be 2..8");opt.depth=unsigned(v);hd=true;a.erase(a.begin()+j,a.begin()+j+2);continue;}if(a[j]=="--ultimate"){opt.ultimate=true;a.erase(a.begin()+j);continue;}if(a[j]=="--exhaustive"){opt.exhaustive=true;a.erase(a.begin()+j);continue;}if(a[j]=="--progress"){opt.progress=true;a.erase(a.begin()+j);continue;}if(a[j]=="--threads"||a[j]=="--memory"){bool t=a[j]=="--threads";if(j+1>=a.size()||(t?ht:hm))fail("Missing or duplicate resource option");size_t k;auto v=stoull(a[j+1],&k);if(k!=a[j+1].size()||!v||v>(t?256:1048576))fail("Invalid resource option");if(t){opt.threads=unsigned(v);ht=true;}else{opt.memory=v;hm=true;}a.erase(a.begin()+j,a.begin()+j+2);continue;}++j;}size_t argc=a.size();if(argc==2&&(a[1]=="--version")){cout<<"RNGSeed 4.1\n";return 0;}if(opt.progress)cerr<<"RNGSeed 4.1 (pattern engine; unique-stage publication)\n";
+ #ifdef ENCODER
+ if (argc<3) {
+-    fail("Usage: rngenc FILE LEVEL [--file SEEDFILE] [--codec auto|lz4|zstd|lzma2|raw|procedural|hybrid|context]");
++    fail("Usage: rngenc FILE LEVEL [--file SEEDFILE] [--codec auto|lz4|zstd|lzma2|raw|procedural|hybrid|context|patterns] [--dictionary FILE] [--short N] [--no-patterns]");
+ }
+ size_t pos;
+ int level=stoi(a[2],&pos);
+@@ -290,7 +303,13 @@
+  else fail("Unknown or duplicate option");
+ }
+ if(codec!="auto"&&codec!="lz4"&&codec!="zstd"&&codec!="lzma2"&&codec!="raw"&&
+-   codec!="procedural"&&codec!="hybrid"&&codec!="context")fail("Unknown codec");
++   codec!="procedural"&&codec!="hybrid"&&codec!="context"&&codec!="patterns")fail("Unknown codec");
++bool force_patterns=codec=="patterns";
++if(force_patterns&&(opt.ultimate||opt.loss||opt.rng||opt.minify!="off"||opt.no_patterns))
++ fail("Pattern-only mode is lossless; use AUTO for Ultimate/preprocessing or remove --no-patterns");
++if(!opt.dictionary.empty()&&(opt.no_patterns||(codec!="auto"&&!force_patterns)||!opt.native.empty()||(!level&&!force_patterns)))
++ fail("Shared dictionary requires AUTO level 1+ or patterns codec");
++if(opt.short_limit&&opt.loss)fail("Short seed mode is lossless");
+ auto input=fs::u8path(a[1]);
+ if(hasfile)require_new_output(dest);
+ auto total=fs::file_size(input);
+@@ -298,6 +317,8 @@
+ ifstream i(input,ios::binary);
+ if(!i)fail("Cannot open input");
+ Stage s(hasfile?dest.parent_path():fs::temp_directory_path());
++Stage envelope(s.parent());
++if(!force_patterns){
+ if(opt.ultimate){
+  if(codec!="auto")fail("Ultimate requires AUTO");
+  i.close();
+@@ -323,7 +344,6 @@
+ 
+ // Build the verified SHA envelope as a separate, fresh file. Never copy it
+ // over the inner seed. Both streams are closed before final publication.
+-Stage envelope(s.parent());
+ {
+  ifstream seed(s.path,ios::binary);
+  if(!seed)fail("Cannot open inner seed for verification");
+@@ -351,14 +371,48 @@
+  if(!o||f.bad())fail("SHA envelope write failed");
+  f.close();
+ }
+-auto size=fs::file_size(envelope.path);
++} // legacy AUTO/manual/Ultimate candidate
++
++Stage winner(s.parent());
++bool pattern_won=false;
++bool try_patterns=force_patterns||(!opt.no_patterns&&codec=="auto"&&opt.native.empty()&&
++                    (level>=6||(level>0&&(!opt.dictionary.empty()||opt.short_limit))));
++if(try_patterns){
++ auto run_pattern=[&](const B& dict){
++  Stage candidate(winner.parent());
++  ifstream f(input,ios::binary);ofstream out(candidate.path,ios::binary);
++  if(!f||!out)fail("Cannot open pattern stage");
++  pat::pack(f,out,input.filename().u8string(),total,level,dict,opt);
++  out.close();if(!out)fail("Pattern stage write failed");f.close();
++  auto size=fs::file_size(candidate.path);
++  cerr<<(dict.empty()?"Self-contained pattern":"Shared pattern")<<" candidate: "<<size<<" bytes\n";
++  if((pattern_won&&size>=fs::file_size(winner.path))||
++     (!force_patterns&&!pattern_won&&size>=fs::file_size(envelope.path)))return;
++  ifstream test(candidate.path,ios::binary);auto h=header(test);
++  HashBuffer buf;ostream sink(&buf);restore(test,sink,h,opt);test.close();
++  if(!sink||buf.count!=total||buf.hash.finish()!=original_hash||
++     filehash(input)!=original_hash||fs::file_size(input)!=total)fail("Pattern verification failed");
++  winner.select(candidate);pattern_won=true;
++ };
++ if(force_patterns||opt.memory>=128){
++  run_pattern({});
++  if(!opt.dictionary.empty())run_pattern(pat::dictionary(opt.dictionary));
++ }else cerr<<"Pattern search skipped: 128 MiB minimum memory\n";
++}
++auto& final=pattern_won?winner:envelope;
++auto size=fs::file_size(final.path);
++if(size>UINT64_MAX/4)fail("Seed too large for printable length calculation");
++uint64_t chars=3+(size*4+2)/3;
++cerr<<"Selected "<<(pattern_won?"pattern schema":"legacy SHA envelope")<<"; printable seed: "<<chars<<" characters\n";
++if(opt.short_limit&&chars>opt.short_limit)
++ fail("Shortest candidate is "+to_string(chars)+" characters; requested limit is "+to_string(opt.short_limit)+". No output created.");
+ if(hasfile){
+  cerr<<"Publishing verified seed\n";
+- envelope.publish(dest);
++ final.publish(dest);
+ }else{
+- ifstream b(envelope.path,ios::binary);
++ ifstream b(final.path,ios::binary);
+  if(!b)fail("Cannot open verified seed");
+- encode(b,cout);
++ encode(b,cout,pattern_won?"RO.":"RN.");
+ }
+ cerr<<total<<" original bytes; "<<size<<" binary seed bytes\n";
+ if(total)cerr<<fixed<<setprecision(2)<<"Size reduction: "<<100.0*(1.0-double(size)/double(total))<<"%\n";
+@@ -368,7 +422,7 @@
+ }
+ bool verify=a[1]=="--verify", inspect=a[1]=="--inspect";
+ if(verify||inspect){a.erase(a.begin()+1);--argc;if(argc<2)fail("Missing seed");}
+-size_t j=1;ifstream f;istringstream b;istream* i;if(a[j]=="--file"){if(argc<3)fail("Missing seed file");f.open(fs::u8path(a[2]),ios::binary);if(!f)fail("Cannot open seed");i=&f;j=3;}else{b.str(decode(a[j++]));i=&b;}auto h=header(*i);if(inspect||verify){if(j!=argc)fail("Unexpected argument");if(inspect){cout<<"Format: RNG v"<<h.version<<"\nFilename: "<<h.name<<"\nStored output bytes: "<<h.total<<"\n";if(h.version==23){auto original_size=get(*i);Sha256::Digest a{},b{};read(*i,reinterpret_cast<char*>(a.data()),32);read(*i,reinterpret_cast<char*>(b.data()),32);cout<<"Original bytes: "<<original_size<<"\nOriginal SHA-256: "<<hexhash(a)<<"\nExpected SHA-256: "<<hexhash(b)<<"\n";getcrc(*i);h=header(*i);cout<<"Inner format: RNG v"<<h.version<<"\n";}if(h.version==21){auto removed=get(*i);cout<<"Removed metadata bytes: "<<removed<<"\nReconstructed bytes: "<<h.total<<"\n";}if(h.version==20){auto units=get(*i),changed=get(*i);cout<<"Shuffle budget units (0.0001%): "<<units<<"\nChanged bytes: "<<changed<<"\n";}return 0;}struct NullBuffer:streambuf{streamsize xsputn(const char*,streamsize n) override{return n;} int overflow(int c) override{return traits_type::not_eof(c);}} nb;ostream sink(&nb);restore(*i,sink,h,opt);cout<<(h.version==23?"Seed verified (SHA-256 and inner integrity)\n":"Seed verified (legacy integrity)\n");return 0;}auto dest=fs::u8path(h.name);if(j<argc){if(argc!=j+2||a[j]!="--output")fail("Expected --output FILE");dest=fs::u8path(a[j+1]);}require_new_output(dest);Stage s(dest.parent_path());ofstream o(s.path,ios::binary);restore(*i,o,h,opt);o.close();if(!o)fail("Write failed");s.publish(dest);cerr<<"Restored "<<dest.u8string()<<" ("<<h.total<<" bytes)\n";
++size_t j=1;ifstream f;istringstream b;istream* i;if(a[j]=="--file"){if(argc<3)fail("Missing seed file");f.open(fs::u8path(a[2]),ios::binary);if(!f)fail("Cannot open seed");i=&f;j=3;}else{b.str(decode(a[j++]));i=&b;}auto h=header(*i);if(inspect||verify){if(j!=argc)fail("Unexpected argument");if(inspect){cout<<"Format: RNG v"<<h.version<<"\nFilename: "<<h.name<<"\nStored output bytes: "<<h.total<<"\n";if(h.version==23){auto original_size=get(*i);Sha256::Digest a{},b{};read(*i,reinterpret_cast<char*>(a.data()),32);read(*i,reinterpret_cast<char*>(b.data()),32);cout<<"Original bytes: "<<original_size<<"\nOriginal SHA-256: "<<hexhash(a)<<"\nExpected SHA-256: "<<hexhash(b)<<"\n";getcrc(*i);h=header(*i);cout<<"Inner format: RNG v"<<h.version<<"\n";}if(h.version==24){int flags=i->get();if(flags<0||flags>1)fail("Invalid pattern flags");cout<<"Pattern schema: lossless SHA-256\n";if(flags){Sha256::Digest d{};read(*i,reinterpret_cast<char*>(d.data()),d.size());cout<<"Shared dictionary SHA-256: "<<hexhash(d)<<"\n";}else cout<<"Self-contained dictionary\n";}if(h.version==21){auto removed=get(*i);cout<<"Removed metadata bytes: "<<removed<<"\nReconstructed bytes: "<<h.total<<"\n";}if(h.version==20){auto units=get(*i),changed=get(*i);cout<<"Shuffle budget units (0.0001%): "<<units<<"\nChanged bytes: "<<changed<<"\n";}return 0;}struct NullBuffer:streambuf{streamsize xsputn(const char*,streamsize n) override{return n;} int overflow(int c) override{return traits_type::not_eof(c);}} nb;ostream sink(&nb);restore(*i,sink,h,opt);cout<<((h.version==23||h.version==24)?"Seed verified (SHA-256 and inner integrity)\n":"Seed verified (legacy integrity)\n");return 0;}auto dest=fs::u8path(h.name);if(j<argc){if(argc!=j+2||a[j]!="--output")fail("Expected --output FILE");dest=fs::u8path(a[j+1]);}require_new_output(dest);Stage s(dest.parent_path());ofstream o(s.path,ios::binary);restore(*i,o,h,opt);o.close();if(!o)fail("Write failed");s.publish(dest);cerr<<"Restored "<<dest.u8string()<<" ("<<h.total<<" bytes)\n";
+ #endif
+ if(opt.progress){double sec=chrono::duration<double>(chrono::steady_clock::now()-started).count();cerr<<fixed<<setprecision(3)<<"Elapsed: "<<sec<<" seconds\n";}return 0;}catch(const exception& e){cerr<<"Error: "<<e.what()<<'\n';return 1;}}
+ #ifdef _WIN32
+--- /dev/null
++++ 4.1/patterns.hpp
+@@ -0,0 +1,419 @@
++// RNG v24: self-contained lossless reconstruction scripts, or explicitly
++// supplied dictionary bytes. One SHA-256 digest, no duplicated envelope.
++#pragma once
++#include <cstring>
++namespace pat {
++constexpr size_t WINDOW=16u*1024*1024, DICT_MAX=32u*1024*1024;
++constexpr size_t TABLE_MAX=4096, TABLE_BYTES=2u*1024*1024, TILE_MAX=4096;
++constexpr size_t HASH_BITS=19, HASH_SIZE=1u<<HASH_BITS;
++enum Code { LITERAL,FILL,RAMP,QUAD,TILE,XOR32,LCG32,COUNTER,SPLIT64,
++            BACKREF,EXTERNAL,DEFINE,REFERENCE,SEQ64,XOR64,ALPHABET };
++size_t vsize(uint64_t x){size_t n=1;while(x>=128){x>>=7;++n;}return n;}
++void appendv(string& s,uint64_t v){while(v>=128){s+=char((v&127)|128);v>>=7;}s+=char(v);}
++void record(string& s,size_t n,unsigned op,const string& p){
++ appendv(s,uint64_t(n)*16+op);s+=p;
++}
++uint64_t loadword(const char* p,unsigned width,bool be){
++ uint64_t v=0;for(unsigned j=0;j<width;++j)v|=uint64_t(ubyte(p[j]))<<(8*(be?width-1-j:j));return v;
++}
++void appendword(string& s,uint64_t x,unsigned w){for(unsigned i=0;i<w;++i)s+=char(x>>(8*i));}
++uint64_t readword(istream& in,unsigned w){char b[8];read(in,b,w);return loadword(b,w,false);}
++uint64_t maskword(unsigned w){return w==8?UINT64_MAX:((uint64_t(1)<<(8*w))-1);}
++size_t slot(const char* p){auto x=word64(p);x^=x>>33;x*=0xff51afd7ed558ccdULL;x^=x>>33;return size_t(x)&(HASH_SIZE-1);}
++Sha256::Digest hashbytes(const B& b){Sha256 h;h.add(b.data(),b.size());return h.finish();}
++B dictionary(const fs::path& p){
++ if(p.empty())return {};
++ auto n=fs::file_size(p);if(n==0||n>DICT_MAX)fail("Dictionary must be 1 byte to 32 MiB");
++ ifstream f(p,ios::binary);if(!f)fail("Cannot read dictionary");
++ B b(static_cast<size_t>(n));read(f,b.data(),b.size());if(f.peek()!=EOF||f.bad())fail("Dictionary changed or read failed");return b;
++}
++struct PatternTable{
++ vector<string> tiles;size_t bytes=0;unordered_map<string,size_t> ids;
++ bool room(size_t n) const{return tiles.size()<TABLE_MAX&&n<=TILE_MAX&&bytes+n<=TABLE_BYTES;}
++ size_t add(string t){if(t.empty()||!room(t.size()))fail("Pattern table limit exceeded");
++  size_t id=tiles.size();bytes+=t.size();ids.emplace(t,id);tiles.push_back(move(t));return id;}
++};
++size_t match(const char* a,size_t an,const char* b,size_t bn){
++ size_t n=min(an,bn),k=0;
++ while(k+8<=n&&word64(a+k)==word64(b+k))k+=8;
++ while(k<n&&a[k]==b[k])++k;
++ return k;
++}
++void sequence(unsigned type,uint64_t& a,uint64_t& b,uint64_t c){
++ if(type==0){uint64_t t=a+b;a=b;b=t;}
++ else if(type==1){a+=b;b+=c;}
++ else if(type==2){a^=b;}
++ else a=a*6364136223846793005ULL+1442695040888963407ULL;
++}
++// Small-seed standard engines. Their algorithm and integer output are portable;
++// byte order is explicit. No claim to recover arbitrary PRNGs or arbitrary seeds.
++template<class Engine,class F> bool seeded(uint32_t seed,unsigned w,bool be,size_t n,F emit){
++ Engine engine(seed);size_t pos=0;
++ while(pos<n){uint64_t x=engine();for(unsigned j=0;j<w&&pos<n;++j){if(!emit(pos++,char(x>>(8*(be?w-1-j:j)))))return false;}}
++ return true;
++}
++template<class F> bool seeded_schema(unsigned spec,uint32_t seed,size_t n,F emit){
++ switch(spec/2){
++  case 4:return seeded<mt19937>(seed,4,spec&1,n,emit);
++  case 5:return seeded<mt19937_64>(seed,8,spec&1,n,emit);
++  case 6:return seeded<minstd_rand>(seed,4,spec&1,n,emit);
++  default:fail("Unknown seeded RNG schema");
++ }
++ return false;
++}
++// Decode a single bounded window. Every reference is range-checked.
++B expand(const string& script,size_t n,const B& dict){
++ istringstream f(script,ios::binary);B out(n);PatternTable table;size_t pos=0;
++ while(pos<n){
++  auto tag=get(f),len64=tag/16;unsigned op=unsigned(tag%16);
++  if(!len64||len64>n-pos)fail("Invalid pattern record length");
++  size_t len=size_t(len64);char* d=out.data()+pos;
++  if(op==LITERAL)read(f,d,len);
++  else if(op==FILL||op==RAMP||op==QUAD){
++   int a=f.get(),v=op>=RAMP?f.get():0,q=op==QUAD?f.get():0;
++   if(a<0||v<0||q<0)fail("Truncated byte recipe");
++   for(size_t k=0;k<len;++k){d[k]=char(a);a=(a+v)&255;v=(v+q)&255;}
++  }else if(op==TILE||op==DEFINE||op==REFERENCE){
++   string t;
++   if(op==REFERENCE){auto id=get(f);if(id>=table.tiles.size())fail("Invalid pattern ID");t=table.tiles[size_t(id)];}
++   else{auto z=get(f);if(!z||z>len||z>65536||(op==DEFINE&&!table.room(size_t(z))))fail("Invalid tile length");
++    t.resize(size_t(z));read(f,t.data(),t.size());if(op==DEFINE)table.add(t);}
++   for(size_t k=0;k<len;){size_t z=min(t.size(),len-k);memcpy(d+k,t.data(),z);k+=z;}
++  }else if(op==BACKREF){
++   auto dist=get(f);if(!dist||dist>pos)fail("Invalid pattern history offset");
++   for(size_t k=0;k<len;++k)d[k]=out[pos+k-size_t(dist)];
++  }else if(op==EXTERNAL){
++   auto off=get(f);if(off>dict.size()||len>dict.size()-off)fail("Invalid dictionary reference");
++   memcpy(d,dict.data()+size_t(off),len);
++  }else if(op==XOR32||op==LCG32||op==SPLIT64||op==XOR64){
++   unsigned w=(op==XOR32||op==LCG32)?4:8;uint64_t a=readword(f,w);
++   for(size_t k=0;k<len;){uint64_t x=op==SPLIT64?mix64(a):a;
++    for(unsigned j=0;j<w&&k<len;++j)d[k++]=char(x>>(8*j));
++    if(op==XOR32)a=step(uint32_t(a));else if(op==LCG32)a=uint32_t(a*1664525u+1013904223u);
++    else if(op==XOR64)a=next64(a);else a+=0x9e3779b97f4a7c15ULL;
++   }
++  }else if(op==COUNTER||op==SEQ64){
++   int spec=f.get();if(spec<0||(op==COUNTER&&spec>5)||(op==SEQ64&&spec>13))fail("Invalid sequence schema");
++   if(op==SEQ64&&spec>=8){
++    auto seed=get(f);if(seed>UINT32_MAX)fail("Invalid RNG seed");
++    seeded_schema(unsigned(spec),uint32_t(seed),len,[&](size_t k,char c){d[k]=c;return true;});
++    pos+=len;continue;
++   }
++   unsigned w=op==COUNTER?(2u<<(spec/2)):8;bool be=spec&1;unsigned type=unsigned(spec/2);
++   uint64_t a=readword(f,w),b=op==SEQ64&&type==3?0:readword(f,w),c=op==SEQ64&&type==1?readword(f,w):0;
++   for(size_t k=0;k<len;){for(unsigned j=0;j<w&&k<len;++j)d[k++]=char(a>>(8*(be?w-1-j:j)));
++    if(op==COUNTER)a=(a+b)&maskword(w);else sequence(type,a,b,c);}
++  }else if(op==ALPHABET){
++   int z=f.get();if(z<2||z>16)fail("Invalid packed alphabet");
++   string alphabet(size_t(z),'\0');read(f,alphabet.data(),alphabet.size());
++   unsigned w=z<=2?1:z<=4?2:4,cur=0,bits=0;
++   for(size_t k=0;k<len;++k){if(!bits){int x=f.get();if(x<0)fail("Truncated packed alphabet");cur=unsigned(x);bits=8;}
++    unsigned x=cur&((1u<<w)-1);if(x>=unsigned(z))fail("Invalid packed symbol");d[k]=alphabet[x];cur>>=w;bits-=w;}
++   if(cur)fail("Invalid packed alphabet padding");
++  }else fail("Unknown pattern operation");
++  pos+=len;
++ }
++ if(f.peek()!=EOF||f.bad())fail("Extra pattern records");
++ return out;
++}
++// Full MPEG frame-lane transpose. Preserve everything, including padding and
++// unrecognized prefix/suffix bytes. The payload is an arbitrary byte sequence.
++B unframe(const B& encoded,size_t n){
++ istringstream f(string(encoded.begin(),encoded.end()),ios::binary);
++ auto pre=get(f),count=get(f);if(pre>n||count<8||count>n/16)fail("Invalid frame schema");
++ vector<size_t> widths; widths.reserve(size_t(count));size_t sum=0,mx=0;
++ for(uint64_t j=0;j<count;++j){auto w=get(f);if(w<4||w>4096||w>n-pre-sum)fail("Invalid frame width");
++  widths.push_back(size_t(w));sum+=size_t(w);mx=max(mx,size_t(w));}
++ if(uint64_t(mx)*count>uint64_t(n)*128)fail("Frame schema work limit exceeded");
++ B output(n);read(f,output.data(),size_t(pre));
++ vector<size_t> offsets;offsets.reserve(widths.size());size_t off=size_t(pre);
++ for(auto w:widths){offsets.push_back(off);off+=w;}
++ for(size_t lane=0;lane<mx;++lane)for(size_t j=0;j<widths.size();++j)if(lane<widths[j])read(f,output.data()+offsets[j]+lane,1);
++ read(f,output.data()+off,n-off);if(f.peek()!=EOF||f.bad())fail("Extra frame schema bytes");
++ return output;
++}
++#ifdef ENCODER
++B frame(const B& b){
++ size_t n=b.size(),p=0,start=0,best=0;vector<size_t> lengths;
++ while(p+4<=n){
++  size_t w=mp3frame(b.data()+p,n-p);
++  if(!w||w>n-p||!mp3frame(b.data()+p+w,n-p-w)){++p;continue;}
++  size_t begin=p;vector<size_t> trial;
++  while(w&&w<=n-p){trial.push_back(w);p+=w;w=mp3frame(b.data()+p,n-p);}
++  if(trial.size()>=8&&p-begin>best){start=begin;best=p-begin;lengths=move(trial);}
++ }
++ if(lengths.empty())return {};
++ ostringstream out(ios::binary);put(out,start);put(out,lengths.size());
++ size_t mx=0,off=start;vector<size_t> offsets;
++ for(auto w:lengths){put(out,w);mx=max(mx,w);offsets.push_back(off);off+=w;}
++ write(out,b.data(),start);
++ for(size_t lane=0;lane<mx;++lane)for(size_t j=0;j<lengths.size();++j)if(lane<lengths[j])out.put(b[offsets[j]+lane]);
++ write(out,b.data()+off,n-off);
++ auto str=out.str();return B(str.begin(),str.end());
++}
++vector<unsigned> strides(const B& b){
++ // Frequency of exact 4-byte anchor distances in a bounded sample.
++ vector<uint32_t> positions(1u<<16);array<unsigned,4097> counts{};
++ size_t n=min<size_t>(b.size(),1024*1024);
++ for(size_t j=0;j+4<=n;j+=4){uint32_t x=word(b.data()+j);
++  auto h=((x^(x>>16))*0x45d9f3bu)>>16;auto old=positions[h];positions[h]=uint32_t(j+1);
++  if(old&&j>=old-1&&j-(old-1)>=8&&j-(old-1)<=4096&&word(b.data()+old-1)==x)
++   ++counts[j-(old-1)];
++ }
++ vector<unsigned> out;
++ for(unsigned k=0;k<2;++k){auto it=max_element(counts.begin()+8,counts.end());if(*it<8)break;out.push_back(unsigned(it-counts.begin()));*it=0;}
++ return out;
++}
++struct Window {
++ unsigned mode=0;B bytes;uint64_t raw=0;unsigned stride=0,delta=0;
++ size_t size()const{return bytes.size()+vsize(bytes.size())+(mode?vsize(raw):0)+
++  ((mode==2||mode==4)?vsize(stride)+1:0);}
++};
++void transform_offer(Window& win,const B& input,unsigned mode,unsigned stride,unsigned delta,int level,const Options& opt){
++ if(input.empty())return;
++ B compressed(ZSTD_compressBound(input.size()));auto z=ZSTD_compress(compressed.data(),compressed.size(),input.data(),input.size(),level>=12?12:5);
++ auto offer=[&](B& buf,size_t size,unsigned m){
++  if(!size||size>=win.size())return;
++  buf.resize(size);Window c{m,move(buf),input.size(),stride,delta};if(c.size()<win.size())win=move(c);
++ };
++ if(!ZSTD_isError(z))offer(compressed,z,mode);
++ if(level>=12&&opt.memory>=256){
++  B lz(lzma_stream_buffer_bound(input.size()));size_t len=0;
++  if(lzma_easy_buffer_encode(4,LZMA_CHECK_NONE,nullptr,reinterpret_cast<const uint8_t*>(input.data()),input.size(),reinterpret_cast<uint8_t*>(lz.data()),&len,lz.size())==LZMA_OK)
++   offer(lz,len,mode+2);
++ }
++}
++struct Recipe {
++ string bytes;array<uint64_t,16> counts{};bool used_dict=false;
++};
++struct Hit{size_t n=0;unsigned op=0;string p;string definition;};
++Recipe script(const B& src,int level,const B& dict,const vector<uint32_t>& external){
++ Recipe result;auto& out=result.bytes;out.reserve(src.size()/4);
++ // Try bounded seed recovery for a complete window at high effort. Test
++ // only a short exact prefix until a candidate matches, then verify every byte.
++ if(level>=16&&src.size()>=64&&word(src.data())!=word(src.data()+4)){
++  uint32_t limit=level>=20?65536:4096;
++  for(unsigned spec=8;spec<=13;++spec)for(uint32_t seed=0;seed<limit;++seed){
++   auto same=[&](size_t k,char c){return src[k]==c;};
++   if(!seeded_schema(spec,seed,16,same)||!seeded_schema(spec,seed,src.size(),same))continue;
++   string q(1,char(spec));appendv(q,seed);record(out,src.size(),SEQ64,q);result.counts[SEQ64]=1;
++   cerr<<"Exact seeded RNG schema "<<spec<<", seed "<<seed<<"\n";return result;
++  }
++ }
++ PatternTable table;vector<uint32_t> history(HASH_SIZE);vector<uint32_t> tilehash(HASH_SIZE);
++ const auto* data=src.data();size_t n=src.size(),pos=0,literal=0;
++ auto flush=[&](size_t e){if(e>literal){appendv(out,uint64_t(e-literal)*16);out.append(data+literal,e-literal);++result.counts[LITERAL];}};
++ auto remember=[&](size_t start,size_t end){for(size_t j=start;j<end&&j+8<=n;j+=4)history[slot(data+j)]=uint32_t(j+1);};
++ while(pos+8<=n){
++  size_t rem=n-pos;const char* p=data+pos;Hit best;
++  auto cost=[&](size_t len,size_t payload){return vsize(uint64_t(len)*16)+payload;};
++  auto offer=[&](size_t len,unsigned op,string param,string def=string()){
++   size_t c=cost(len,param.size());if(len<=c+2)return;
++   size_t old=best.n?best.n-cost(best.n,best.p.size()):0;
++   if(len-c>old)best={len,op,move(param),move(def)};
++  };
++  auto offerref=[&](size_t len,unsigned op,uint64_t v){if(len<12)return;string q;appendv(q,v);offer(len,op,move(q));};
++  // Fast exact history and optional shared dictionary match.
++  size_t h=slot(p);uint32_t old=history[h];
++  if(old&&old-1<pos){size_t at=old-1,len=match(p,rem,data+at,n-at);offerref(len,BACKREF,pos-at);}
++  if(!external.empty()){uint32_t ex=external[h];if(ex&&ex-1<dict.size()){size_t at=ex-1;offerref(match(p,rem,dict.data()+at,dict.size()-at),EXTERNAL,at);}}
++  // A numbered tile can also match a single nonadjacent occurrence.
++  auto tid=tilehash[h];if(tid&&tid-1<table.tiles.size()){
++   const auto& t=table.tiles[tid-1];size_t k=match(p,rem,t.data(),t.size());
++   if(k==t.size()){while(k<rem&&p[k]==t[k%t.size()])++k;offerref(k,REFERENCE,tid-1);}
++  }
++  // Cheap finite-difference detection. Extend only exact prefixes.
++  unsigned a=ubyte(p[0]),b=(ubyte(p[1])-a)&255,c=(ubyte(p[2])-ubyte(p[1])-b)&255;
++  if(p[0]==p[1]&&p[0]==p[2]&&p[0]==p[3]){
++   size_t k=4;while(k<rem&&p[k]==p[0])++k;offer(k,FILL,string(1,p[0]));
++  }
++  if(b&&ubyte(p[2])==((a+2*b)&255)&&ubyte(p[3])==((a+3*b)&255)){
++   size_t k=4;while(k<rem&&ubyte(p[k])==((a+k*b)&255))++k;offer(k,RAMP,string{char(a),char(b)});
++  }
++  if(c&&ubyte(p[3])==((a+3*b+3*c)&255)&&ubyte(p[4])==((a+4*b+6*c)&255)){
++   size_t k=0;unsigned x=a,d=b;while(k<rem&&ubyte(p[k])==x){++k;x=(x+d)&255;d=(d+c)&255;}
++   if(k>=12)offer(k,QUAD,string{char(a),char(b),char(c)});
++  }
++  // Probe small periods and a selection of larger format-aligned tiles.
++  // The hash matcher discovers arbitrary repeated substrings as well.
++  if(best.n<rem){
++   const size_t periods[]={2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,24,32,48,64,96,128,192,256,384,512,768,1024,1536,2048,4096};
++   for(size_t period:periods){
++    if(period>16&&level<6)break;
++    if(period>16&&pos%4)continue;
++    if(period+8>rem||word64(p)!=word64(p+period))continue;
++    size_t k=period+match(p,rem-period,p+period,rem-period);
++    if(k<2*period||k<12)continue;
++    string t(p,period),q;auto id=table.ids.find(t);
++    if(id!=table.ids.end()){appendv(q,id->second);offer(k,REFERENCE,move(q));}
++    else{appendv(q,period);q+=t;if(table.room(period))offer(k,DEFINE,move(q),move(t));else offer(k,TILE,move(q));}
++    if(k==rem&&period<=16)break;
++   }
++  }
++  // Exact PRNG and word-counter schemas, checked using several full words.
++  if(best.n<rem&&rem>=16){
++   uint32_t x=word(p),y=word(p+4),z=word(p+8),w=word(p+12);
++   for(unsigned op:{XOR32,LCG32}){
++    auto next=[&](uint32_t v){return op==XOR32?step(v):uint32_t(v*1664525u+1013904223u);};
++    if(next(x)!=y||next(y)!=z||next(z)!=w)continue;
++    size_t k=0;uint32_t st=x;while(k+4<=rem&&word(p+k)==st){k+=4;st=next(st);}
++    string q;appendword(q,x,4);offer(k,op,move(q));
++   }
++   for(unsigned width:{2u,4u,8u})if(rem>=4*width)for(unsigned be=0;be<2;++be){
++    uint64_t mask=maskword(width),x0=loadword(p,width,be),d=(loadword(p+width,width,be)-x0)&mask;
++    if(!d||loadword(p+2*width,width,be)!=((x0+2*d)&mask)||loadword(p+3*width,width,be)!=((x0+3*d)&mask))continue;
++    size_t k=0;uint64_t st=x0;while(k+width<=rem&&loadword(p+k,width,be)==st){k+=width;st=(st+d)&mask;}
++    string q(1,char((width==2?0:width==4?2:4)+be));appendword(q,x0,width);appendword(q,d,width);offer(k,COUNTER,move(q));
++   }
++   if(level>=6&&rem>=32){
++    uint64_t x0=word64(p),y0=word64(p+8),z0=word64(p+16),w0=word64(p+24);
++    for(unsigned op:{SPLIT64,XOR64}){
++     uint64_t init=op==SPLIT64?unmix64(x0):x0;
++     auto next=[&](uint64_t s){return op==SPLIT64?s+0x9e3779b97f4a7c15ULL:next64(s);};
++     auto val=[&](uint64_t s){return op==SPLIT64?mix64(s):s;};
++     if(val(next(init))!=y0||val(next(next(init)))!=z0||val(next(next(next(init))))!=w0)continue;
++     size_t k=0;uint64_t st=init;while(k+8<=rem&&word64(p+k)==val(st)){k+=8;st=next(st);}
++     string q;appendword(q,init,8);offer(k,op,move(q));
++    }
++    // Generalized 64-bit Fibonacci, second difference, alternating XOR and LCG.
++    if(pos%4==0)for(unsigned be=0;be<2;++be)for(unsigned type=0;type<4;++type){
++     uint64_t x=loadword(p,8,be),y=loadword(p+8,8,be),z=loadword(p+16,8,be);
++     uint64_t b=type==0?y:type==1?y-x:type==2?y^x:0,c=type==1?z-y-b:0;
++     uint64_t u=x,v=b;sequence(type,u,v,c);if(u!=y)continue;sequence(type,u,v,c);if(u!=z)continue;
++     sequence(type,u,v,c);if(u!=loadword(p+24,8,be))continue;
++     size_t k=0;u=x;v=b;while(k+8<=rem&&loadword(p+k,8,be)==u){k+=8;sequence(type,u,v,c);}
++     string q(1,char(type*2+be));appendword(q,x,8);if(type!=3)appendword(q,b,8);if(type==1)appendword(q,c,8);
++     if(k>=40)offer(k,SEQ64,move(q));
++    }
++   }
++  }
++  if(best.n){flush(pos);record(out,best.n,best.op,best.p);++result.counts[best.op];
++   if(best.op==EXTERNAL)result.used_dict=true;
++   if(best.op==DEFINE){size_t id=table.add(move(best.definition));const auto& t=table.tiles[id];if(t.size()>=8)tilehash[slot(t.data())]=uint32_t(id+1);}
++   remember(pos,pos+best.n);pos+=best.n;literal=pos;
++  }else{history[h]=uint32_t(pos+1);++pos;}
++ }
++ flush(n);
++ if(out.size()>n+vsize(uint64_t(n)*16)){out.clear();appendv(out,uint64_t(n)*16);out.append(data,n);result.counts={};result.counts[LITERAL]=1;result.used_dict=false;}
++ // Entire-window small-alphabet bit packing. A separate, independent candidate.
++ array<int,256> ids;ids.fill(-1);string syms;bool small=true;
++ for(char x:src){unsigned v=ubyte(x);if(ids[v]<0){if(syms.size()==16){small=false;break;}ids[v]=int(syms.size());syms+=x;}}
++ if(small&&syms.size()>=2){
++  unsigned w=syms.size()<=2?1:syms.size()<=4?2:4;
++  string q(1,char(syms.size()));q+=syms;unsigned bits=0,acc=0;
++  for(char x:src){acc|=unsigned(ids[ubyte(x)])<<bits;bits+=w;if(bits==8){q+=char(acc);bits=acc=0;}}
++  if(bits)q+=char(acc);
++  string packed;record(packed,n,ALPHABET,q);
++  if(packed.size()<out.size()){out=move(packed);result.counts={};result.counts[ALPHABET]=1;result.used_dict=false;}
++ }
++ return result;
++}
++// Build a portable, bounded reference corpus from user-selected files. Exact
++// content-defined chunks are deduplicated; the corpus itself is just raw bytes.
++void build_dictionary(const fs::path& dest,const vector<string>& sources){
++ require_new_output(dest);Stage stage(dest.parent_path());B buffer;buffer.reserve(DICT_MAX);
++ unordered_map<uint64_t,vector<pair<size_t,size_t>>> seen;
++ auto add=[&](const B& chunk){
++  if(chunk.empty()||chunk.size()>DICT_MAX-buffer.size())return;
++  uint64_t h=14695981039346656037ULL;for(char c:chunk){h^=ubyte(c);h*=1099511628211ULL;}
++  auto& list=seen[h];
++  for(auto x:list)if(x.second==chunk.size()&&equal(chunk.begin(),chunk.end(),buffer.data()+x.first))return;
++  list.emplace_back(buffer.size(),chunk.size());buffer.insert(buffer.end(),chunk.begin(),chunk.end());
++ };
++ for(const auto& name:sources){
++  ifstream in(fs::u8path(name),ios::binary);if(!in)fail("Cannot open dictionary input: "+name);
++  B chunk;chunk.reserve(16384);uint64_t gear=0;char c;
++  while(in.get(c)){
++   chunk.push_back(c);gear=(gear<<1)+mix64(uint64_t(ubyte(c))+0x9e3779b97f4a7c15ULL);
++   if(chunk.size()>=16384||(chunk.size()>=512&&(gear&4095)==0)){add(chunk);chunk.clear();gear=0;}
++   if(buffer.size()>DICT_MAX-16384)break;
++  }
++  if(in.bad())fail("Dictionary corpus read failed");
++  add(chunk);if(buffer.size()>DICT_MAX-16384)break;
++ }
++ if(buffer.empty())fail("Dictionary corpus is empty");
++ ofstream o(stage.path,ios::binary);if(!o)fail("Cannot create dictionary");
++ write(o,buffer.data(),buffer.size());o.close();if(!o)fail("Dictionary write failed");
++ stage.publish(dest);
++ cerr<<"Shared dictionary: "<<buffer.size()<<" bytes; SHA-256 "<<hexhash(hashbytes(buffer))<<"\n";
++}
++void pack(istream& in,ostream& out,const string& name,uint64_t total,int level,const B& dict,const Options& opt){
++ if(opt.memory<128)fail("Pattern engine needs at least 128 MiB");
++ vector<uint32_t> external;
++ if(!dict.empty()){external.resize(HASH_SIZE);for(size_t j=0;j+8<=dict.size();j+=4)external[slot(dict.data()+j)]=uint32_t(j+1);}
++ write(out,"RNG\30",4);put(out,name.size());write(out,name.data(),name.size());put(out,total);
++ out.put(dict.empty()?0:1);
++ if(!dict.empty()){auto d=hashbytes(dict);write(out,reinterpret_cast<const char*>(d.data()),d.size());}
++ Sha256 hash;array<uint64_t,16> counts{};Progress progress{opt.progress,total};bool used_dict=false;
++ for(uint64_t left=total;left;){
++  size_t cap=opt.memory<256?4u*1024*1024:opt.memory<512?8u*1024*1024:WINDOW;size_t n=size_t(min<uint64_t>(cap,left));B data(n);read(in,data.data(),n);hash.add(data.data(),n);
++  auto r=script(data,level,dict,external);
++  B comp(ZSTD_compressBound(r.bytes.size()));auto z=ZSTD_compress(comp.data(),comp.size(),r.bytes.data(),r.bytes.size(),level>=12?9:3);
++  bool packed=!ZSTD_isError(z)&&z+vsize(r.bytes.size())<r.bytes.size();
++  Window win;win.mode=packed?1:0;win.raw=r.bytes.size();
++  if(packed){comp.resize(z);win.bytes=move(comp);}else win.bytes.assign(r.bytes.begin(),r.bytes.end());
++  // Avoid expensive searches when the recipe is already exceptionally small.
++  if(level>=6&&n>=4096&&win.size()>128){
++   if(auto f=frame(data);!f.empty())transform_offer(win,f,3,0,0,level,opt);
++   if(level>=9&&n>=16384&&win.size()>n/64){
++    for(unsigned stride:strides(data)){
++     auto t=transform(data,stride,false,false);transform_offer(win,t,2,stride,0,level,opt);
++     if(level>=16){t=transform(data,stride,true,false);transform_offer(win,t,2,stride,1,level,opt);}
++    }
++   }
++  }
++  if(win.mode<2){used_dict|=r.used_dict;for(size_t j=0;j<counts.size();++j)counts[j]+=r.counts[j];}
++  if(win.mode>=2)cerr<<"Pattern window transform "<<((win.mode==2||win.mode==4)?"record stride "+to_string(win.stride):"MP3 frame lanes")<<" accepted: "<<win.bytes.size()<<" bytes\n";
++  put(out,n);out.put(char(win.mode));put(out,win.bytes.size());
++  if(win.mode)put(out,win.raw);
++  if(win.mode==2||win.mode==4){put(out,win.stride);out.put(char(win.delta));}
++  write(out,win.bytes.data(),win.bytes.size());
++  left-=n;progress.add(n);
++ }
++ if(in.peek()!=EOF||in.bad())fail("Pattern input changed");
++ auto h=hash.finish();write(out,reinterpret_cast<const char*>(h.data()),h.size());
++ static const char* labels[]={"literal","fill","ramp","quadratic","tile","xorshift32","LCG32","word counter","SplitMix64","history","shared dictionary","pattern definition","pattern ID","64-bit sequence","xorshift64","bit alphabet"};
++ cerr<<"Pattern recipes:";for(size_t j=0;j<counts.size();++j)if(counts[j])cerr<<" "<<labels[j]<<"="<<counts[j];cerr<<"\n";
++ if(used_dict)cerr<<"Shared dictionary references used\n";
++}
++#endif
++void restore(istream& in,ostream& out,uint64_t total,const Options& opt){
++ int flags=in.get();if(flags<0||flags>1)fail("Invalid pattern flags");
++ if(opt.memory<128)fail("Pattern decoder needs at least 128 MiB");
++ B dict;
++ if(flags){Sha256::Digest expected{};read(in,reinterpret_cast<char*>(expected.data()),expected.size());
++  if(opt.dictionary.empty())fail("This seed needs the original shared dictionary (--dictionary FILE), SHA-256 "+hexhash(expected));
++  dict=dictionary(opt.dictionary);if(hashbytes(dict)!=expected)fail("Shared dictionary SHA-256 mismatch");
++ }
++ Sha256 hash;Progress progress{opt.progress,total};
++ for(uint64_t left=total;left;){
++  auto n=get(in);int mode=in.get();auto stored=get(in);
++  if(!n||n>WINDOW||n>left||mode<0||mode>5||!stored||stored>n+64)fail("Invalid pattern window");
++  uint64_t raw=mode?get(in):stored;uint64_t maxraw=(mode==3||mode==5)?n+n/2+64:n+64;
++  if(!raw||raw>maxraw)fail("Invalid pattern recipe size");
++  unsigned stride=0;int delta=0;
++  if(mode==2||mode==4){auto v=get(in);delta=in.get();if(v<2||v>4096||v>n||delta<0||delta>1||raw!=n)fail("Invalid pattern stride");stride=unsigned(v);}
++  B payload(static_cast<size_t>(stored));read(in,payload.data(),payload.size());
++  B decoded;
++  if(mode==4||mode==5){
++   decoded.resize(size_t(raw));uint64_t limit=128ull*1024*1024;size_t ip=0,op=0;
++   auto z=lzma_stream_buffer_decode(&limit,0,nullptr,reinterpret_cast<const uint8_t*>(payload.data()),&ip,payload.size(),reinterpret_cast<uint8_t*>(decoded.data()),&op,decoded.size());
++   if(z!=LZMA_OK||ip!=payload.size()||op!=decoded.size())fail("Invalid LZMA pattern transform");
++  }else if(mode){
++   if(ZSTD_findFrameCompressedSize(payload.data(),payload.size())!=payload.size())fail("Invalid pattern compressed recipe");
++   decoded.resize(size_t(raw));auto ctx=ZSTD_createDCtx();if(!ctx)fail("Cannot allocate pattern decoder");
++   auto err=ZSTD_DCtx_setParameter(ctx,ZSTD_d_windowLogMax,25);
++   auto z=ZSTD_isError(err)?err:ZSTD_decompressDCtx(ctx,decoded.data(),decoded.size(),payload.data(),payload.size());
++   ZSTD_freeDCtx(ctx);if(ZSTD_isError(z)||z!=raw)fail("Invalid compressed pattern recipe");
++  }else decoded=move(payload);
++  B b;
++  if(mode==2||mode==4)b=transform(decoded,stride,delta!=0,true);
++  else if(mode==3||mode==5)b=unframe(decoded,size_t(n));
++  else b=expand(string(decoded.begin(),decoded.end()),size_t(n),dict);
++  hash.add(b.data(),b.size());write(out,b.data(),b.size());left-=n;progress.add(b.size());
++ }
++ Sha256::Digest expected{};read(in,reinterpret_cast<char*>(expected.data()),expected.size());auto actual=hash.finish();
++ if(in.peek()!=EOF||in.bad()||actual!=expected)fail("Pattern SHA-256 reconstruction mismatch");
++ cerr<<"Pattern SHA-256 verified: "<<hexhash(actual)<<"\n";
++}
++} // namespace pat
+--- 4.0.2/gui.cpp
++++ 4.1/gui.cpp
+@@ -15,7 +15,7 @@
+ #include <fstream>
+ #include <algorithm>
+ #include <shlobj.h>
+-static HWND input,output,level,codec,status,window;
++static HWND input,output,level,codec,status,window,dictionaryBox,shortBox,patternsBox;
+ static HANDLE child=nullptr, pipeRead=nullptr;
+ static HWND console, progressLabel, threadsBox, memoryBox, exhaustiveBox, depthBox;
+ static HWND miniBox,rngSlider,lossSlider,rngValue,lossValue;
+@@ -56,11 +56,11 @@
+ 
+ static std::wstring text(HWND h){int n=GetWindowTextLengthW(h);std::wstring s(n+1,L'\0');GetWindowTextW(h,s.data(),n+1);s.resize(n);return s;}
+ static std::filesystem::path profilePath(int slot){return settingsDir/(L"profile-"+std::to_wstring(slot)+L".ini");}
+-static void saveSettings(int slot){if(settingsDir.empty())return;auto p=profilePath(slot);auto put=[&](const wchar_t* k,int v){return WritePrivateProfileStringW(L"Compression",k,std::to_wstring(v).c_str(),p.c_str())!=0;};auto sel=[](HWND h){return int(SendMessageW(h,CB_GETCURSEL,0,0));};auto number=[](HWND h,int def,int max){try{auto s=text(h);size_t n;int v=std::stoi(s,&n);return n==s.size()&&v>0&&v<=max?v:def;}catch(...){return def;}};bool ok=true;ok&=put(L"level",sel(level));ok&=put(L"codec",sel(codec));ok&=put(L"depth",sel(depthBox));ok&=put(L"minify",sel(miniBox));ok&=put(L"threads",number(threadsBox,8,256));ok&=put(L"memory",number(memoryBox,1024,1048576));ok&=put(L"exhaustive",int(SendMessageW(exhaustiveBox,BM_GETCHECK,0,0)));ok&=put(L"rng",int(SendMessageW(rngSlider,TBM_GETPOS,0,0)));ok&=put(L"loss",int(SendMessageW(lossSlider,TBM_GETPOS,0,0)));if(!ok)SetWindowTextW(status,L"Could not save settings.");}
+-static void loadSettings(int slot){if(settingsDir.empty())return;auto p=profilePath(slot);auto get=[&](const wchar_t* k,int d,int lo,int hi){return std::clamp(int(GetPrivateProfileIntW(L"Compression",k,d,p.c_str())),lo,hi);};SendMessageW(level,CB_SETCURSEL,get(L"level",12,0,20),0);SendMessageW(codec,CB_SETCURSEL,get(L"codec",0,0,11),0);SendMessageW(depthBox,CB_SETCURSEL,get(L"depth",0,0,6),0);SendMessageW(miniBox,CB_SETCURSEL,get(L"minify",0,0,2),0);SetWindowTextW(threadsBox,std::to_wstring(get(L"threads",8,1,256)).c_str());SetWindowTextW(memoryBox,std::to_wstring(get(L"memory",1024,1,1048576)).c_str());SendMessageW(exhaustiveBox,BM_SETCHECK,get(L"exhaustive",0,0,1),0);SendMessageW(rngSlider,TBM_SETPOS,TRUE,get(L"rng",0,0,1000));SendMessageW(lossSlider,TBM_SETPOS,TRUE,get(L"loss",0,0,100000));SendMessageW(window,WM_HSCROLL,0,0);}
++static void saveSettings(int slot){if(settingsDir.empty())return;auto p=profilePath(slot);auto put=[&](const wchar_t* k,int v){return WritePrivateProfileStringW(L"Compression",k,std::to_wstring(v).c_str(),p.c_str())!=0;};auto sel=[](HWND h){return int(SendMessageW(h,CB_GETCURSEL,0,0));};auto number=[](HWND h,int def,int max){try{auto s=text(h);size_t n;int v=std::stoi(s,&n);return n==s.size()&&v>0&&v<=max?v:def;}catch(...){return def;}};bool ok=true;ok&=put(L"level",sel(level));ok&=put(L"codec",sel(codec));ok&=put(L"depth",sel(depthBox));ok&=put(L"minify",sel(miniBox));ok&=put(L"threads",number(threadsBox,8,256));ok&=put(L"memory",number(memoryBox,1024,1048576));ok&=put(L"exhaustive",int(SendMessageW(exhaustiveBox,BM_GETCHECK,0,0)));ok&=put(L"patterns",int(SendMessageW(patternsBox,BM_GETCHECK,0,0)));ok&=put(L"rng",int(SendMessageW(rngSlider,TBM_GETPOS,0,0)));ok&=put(L"loss",int(SendMessageW(lossSlider,TBM_GETPOS,0,0)));if(!ok)SetWindowTextW(status,L"Could not save settings.");}
++static void loadSettings(int slot){if(settingsDir.empty())return;auto p=profilePath(slot);auto get=[&](const wchar_t* k,int d,int lo,int hi){return std::clamp(int(GetPrivateProfileIntW(L"Compression",k,d,p.c_str())),lo,hi);};SendMessageW(level,CB_SETCURSEL,get(L"level",12,0,20),0);SendMessageW(codec,CB_SETCURSEL,get(L"codec",0,0,12),0);SendMessageW(depthBox,CB_SETCURSEL,get(L"depth",0,0,6),0);SendMessageW(miniBox,CB_SETCURSEL,get(L"minify",0,0,2),0);SetWindowTextW(threadsBox,std::to_wstring(get(L"threads",8,1,256)).c_str());SetWindowTextW(memoryBox,std::to_wstring(get(L"memory",1024,1,1048576)).c_str());SendMessageW(exhaustiveBox,BM_SETCHECK,get(L"exhaustive",0,0,1),0);SendMessageW(patternsBox,BM_SETCHECK,get(L"patterns",1,0,1),0);SendMessageW(rngSlider,TBM_SETPOS,TRUE,get(L"rng",0,0,1000));SendMessageW(lossSlider,TBM_SETPOS,TRUE,get(L"loss",0,0,100000));SendMessageW(window,WM_HSCROLL,0,0);}
+ static std::wstring quote(const std::wstring& s){std::wstring r=L"\"";size_t sl=0;for(wchar_t c:s){if(c==L'\\'){++sl;continue;}r.append(sl*(c==L'\"'?2:1),L'\\');sl=0;if(c==L'\"')r+=L'\\';r+=c;}r.append(sl*2,L'\\');return r+L'\"';}
+ static void browse(HWND h,bool save){wchar_t buf[32768]={};OPENFILENAMEW f{};f.lStructSize=sizeof(f);f.hwndOwner=window;f.lpstrFile=buf;f.nMaxFile=32768;f.lpstrFilter=L"All files\0*.*\0\0";f.Flags=OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|(save?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);if(save?GetSaveFileNameW(&f):GetOpenFileNameW(&f))SetWindowTextW(h,buf);}
+-static void launch(int mode){if(child)return;auto in=text(input),out=text(output);if(in.empty()){SetWindowTextW(status,L"Select an input file.");return;}wchar_t path[32768];DWORD n=GetModuleFileNameW(nullptr,path,32768);if(!n||n>=32768)return;std::wstring exe(path,n);exe.resize(exe.find_last_of(L"\\/")+1);exe+=mode==0?L"rngenc.exe":L"rnggen.exe";std::wstring cmd=quote(exe);if(mode==0){if(SendMessageW(lossSlider,TBM_GETPOS,0,0)>0&&MessageBoxW(window,L"Lossy output may be unusable. Original input is preserved. Continue?",L"Lossy compression",MB_YESNO|MB_ICONWARNING)!=IDYES)return;if(out.empty())out=in+L".rngseed";cmd+=L" "+quote(in)+L" "+text(level)+L" --codec "+(text(codec)==L"ultimate"?std::wstring(L"auto --ultimate"):text(codec).rfind(L"native-",0)==0?std::wstring(L"auto --")+text(codec):text(codec))+L" --file "+quote(out);}else{if(mode==2)cmd+=L" --verify";if(mode==3)cmd+=L" --inspect";cmd+=L" --file "+quote(in);if(mode==1&&!out.empty())cmd+=L" --output "+quote(out);}if(mode==0&&SendMessageW(exhaustiveBox,BM_GETCHECK,0,0)==BST_CHECKED)cmd+=L" --exhaustive";if(mode==0&&(text(codec)==L"ultimate"||text(codec).rfind(L"native-",0)==0))cmd+=L" --depth "+quote(text(depthBox));if(mode==0){cmd+=L" --minify "+std::wstring(SendMessageW(miniBox,CB_GETCURSEL,0,0)==2?L"metadata":SendMessageW(miniBox,CB_GETCURSEL,0,0)==1?L"reversible":L"off");cmd+=L" --rng "+percent(int(SendMessageW(rngSlider,TBM_GETPOS,0,0)))+L" --lossy "+percent(int(SendMessageW(lossSlider,TBM_GETPOS,0,0)));}cmd+=L" --progress --threads "+quote(text(threadsBox))+L" --memory "+quote(text(memoryBox)); SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};HANDLE wr=nullptr;if(!CreatePipe(&pipeRead,&wr,&sa,0)){append(L"Cannot create console pipe.\r\n");return;}if(!SetHandleInformation(pipeRead,HANDLE_FLAG_INHERIT,0)){CloseHandle(pipeRead);CloseHandle(wr);pipeRead=nullptr;return;}HANDLE nul=CreateFileW(L"NUL",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,&sa,OPEN_EXISTING,0,nullptr);if(nul==INVALID_HANDLE_VALUE){CloseHandle(pipeRead);CloseHandle(wr);pipeRead=nullptr;return;}STARTUPINFOW si{};si.cb=sizeof(si);si.dwFlags=STARTF_USESTDHANDLES;si.hStdOutput=wr;si.hStdError=wr;si.hStdInput=nul;PROCESS_INFORMATION pi{};if(!CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi)){DWORD err=GetLastError();CloseHandle(wr);CloseHandle(nul);CloseHandle(pipeRead);pipeRead=nullptr;append(L"Launch error: "+std::to_wstring(err)+L"\r\n");SetWindowTextW(status,L"Cannot launch companion executable.");return;}CloseHandle(wr);CloseHandle(nul);CloseHandle(pi.hThread);cancelled=false;pending.clear();saveSettings(0);started=GetTickCount64();if(!settingsDir.empty()){operationLog.clear();operationLog.open(settingsDir/L"operations.log",std::ios::binary|std::ios::app);}SetWindowTextW(progressLabel,L"Progress: waiting");append(L"\r\n--- New operation ---\r\n");child=pi.hProcess;SetWindowTextW(status,L"Running — see live console.");SetTimer(window,1,200,nullptr);}
++static void launch(int mode){if(child)return;bool shortSeed=mode==4,encoding=mode==0||shortSeed;auto in=text(input),out=text(output);if(in.empty()){SetWindowTextW(status,L"Select an input file.");return;}wchar_t path[32768];DWORD n=GetModuleFileNameW(nullptr,path,32768);if(!n||n>=32768)return;std::wstring exe(path,n);exe.resize(exe.find_last_of(L"\\/")+1);exe+=encoding?L"rngenc.exe":L"rnggen.exe";std::wstring cmd=quote(exe);if(encoding){if(shortSeed&&SendMessageW(lossSlider,TBM_GETPOS,0,0)>0){SetWindowTextW(status,L"Short seeds require lossless mode.");return;}if(SendMessageW(lossSlider,TBM_GETPOS,0,0)>0&&MessageBoxW(window,L"Lossy output may be unusable. Original input is preserved. Continue?",L"Lossy compression",MB_YESNO|MB_ICONWARNING)!=IDYES)return;if(out.empty())out=in+L".rngseed";cmd+=L" "+quote(in)+L" "+text(level)+L" --codec "+(text(codec)==L"ultimate"?std::wstring(L"auto --ultimate"):text(codec).rfind(L"native-",0)==0?std::wstring(L"auto --")+text(codec):text(codec));if(shortSeed)cmd+=L" --short "+quote(text(shortBox));else cmd+=L" --file "+quote(out);}else{if(mode==2)cmd+=L" --verify";if(mode==3)cmd+=L" --inspect";std::error_code ec;bool printable=in.size()>3&&in[0]==L'R'&&in[2]==L'.'&&!std::filesystem::exists(std::filesystem::path(in),ec);cmd+=(printable?L" ":L" --file ")+quote(in);if(mode==1&&!out.empty())cmd+=L" --output "+quote(out);}if(encoding&&(text(codec)==L"auto"||text(codec)==L"ultimate")&&SendMessageW(patternsBox,BM_GETCHECK,0,0)!=BST_CHECKED&&text(dictionaryBox).empty())cmd+=L" --no-patterns";if(encoding&&SendMessageW(exhaustiveBox,BM_GETCHECK,0,0)==BST_CHECKED)cmd+=L" --exhaustive";if(encoding&&(text(codec)==L"ultimate"||text(codec).rfind(L"native-",0)==0))cmd+=L" --depth "+quote(text(depthBox));if(encoding){cmd+=L" --minify "+std::wstring(SendMessageW(miniBox,CB_GETCURSEL,0,0)==2?L"metadata":SendMessageW(miniBox,CB_GETCURSEL,0,0)==1?L"reversible":L"off");cmd+=L" --rng "+percent(int(SendMessageW(rngSlider,TBM_GETPOS,0,0)))+L" --lossy "+percent(int(SendMessageW(lossSlider,TBM_GETPOS,0,0)));}if(!text(dictionaryBox).empty())cmd+=L" --dictionary "+quote(text(dictionaryBox));cmd+=L" --progress --threads "+quote(text(threadsBox))+L" --memory "+quote(text(memoryBox)); SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};HANDLE wr=nullptr;if(!CreatePipe(&pipeRead,&wr,&sa,0)){append(L"Cannot create console pipe.\r\n");return;}if(!SetHandleInformation(pipeRead,HANDLE_FLAG_INHERIT,0)){CloseHandle(pipeRead);CloseHandle(wr);pipeRead=nullptr;return;}HANDLE nul=CreateFileW(L"NUL",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,&sa,OPEN_EXISTING,0,nullptr);if(nul==INVALID_HANDLE_VALUE){CloseHandle(pipeRead);CloseHandle(wr);pipeRead=nullptr;return;}STARTUPINFOW si{};si.cb=sizeof(si);si.dwFlags=STARTF_USESTDHANDLES;si.hStdOutput=wr;si.hStdError=wr;si.hStdInput=nul;PROCESS_INFORMATION pi{};if(!CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi)){DWORD err=GetLastError();CloseHandle(wr);CloseHandle(nul);CloseHandle(pipeRead);pipeRead=nullptr;append(L"Launch error: "+std::to_wstring(err)+L"\r\n");SetWindowTextW(status,L"Cannot launch companion executable.");return;}CloseHandle(wr);CloseHandle(nul);CloseHandle(pi.hThread);cancelled=false;pending.clear();saveSettings(0);started=GetTickCount64();if(!settingsDir.empty()){operationLog.clear();operationLog.open(settingsDir/L"operations.log",std::ios::binary|std::ios::app);}SetWindowTextW(progressLabel,L"Progress: waiting");append(L"\r\n--- New operation ---\r\n");child=pi.hProcess;SetWindowTextW(status,L"Running — see live console.");SetTimer(window,1,200,nullptr);}
+ static HWND control(const wchar_t* cls,const wchar_t* label,int x,int y,int w,int h,int id,DWORD style=0){HWND a=CreateWindowW(cls,label,WS_CHILD|WS_VISIBLE|style,x,y,w,h,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),GetModuleHandleW(nullptr),nullptr);SendMessageW(a,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),TRUE);return a;}
+-static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){switch(m){case WM_CREATE:{window=h;control(L"STATIC",L"Input file / seed",15,15,450,20,0);input=control(L"EDIT",L"",15,38,460,25,0,WS_BORDER|ES_AUTOHSCROLL);control(L"BUTTON",L"Browse",485,38,85,25,1);control(L"STATIC",L"Output (optional)",15,75,450,20,0);output=control(L"EDIT",L"",15,98,460,25,0,WS_BORDER|ES_AUTOHSCROLL);control(L"BUTTON",L"Browse",485,98,85,25,2);control(L"STATIC",L"Level",15,138,55,22,0);level=control(L"COMBOBOX",L"",75,135,80,250,0,CBS_DROPDOWNLIST);for(int i=0;i<=20;++i)SendMessageW(level,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(std::to_wstring(i).c_str()));SendMessageW(level,CB_SETCURSEL,12,0);control(L"STATIC",L"Codec",180,138,60,22,0);codec=control(L"COMBOBOX",L"",240,135,150,250,0,CBS_DROPDOWNLIST);for(auto c:{L"auto",L"ultimate",L"native-lz4",L"native-zstd",L"native-xz",L"lz4",L"zstd",L"lzma2",L"raw",L"procedural",L"hybrid",L"context"})SendMessageW(codec,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(c));SendMessageW(codec,CB_SETCURSEL,0,0);const wchar_t* labels[]={L"Encode",L"Restore",L"Verify",L"Inspect"};for(int i=0;i<4;++i)control(L"BUTTON",labels[i],15+i*140,185,130,32,10+i);status=control(L"STATIC",L"Ready — drop a file here.",15,235,555,45,0);control(L"STATIC",L"Threads",15,280,65,22,0);threadsBox=control(L"EDIT",L"8",85,280,65,24,0,WS_BORDER|ES_NUMBER);control(L"STATIC",L"Memory MiB",170,280,100,22,0);memoryBox=control(L"EDIT",L"1024",275,280,85,24,0,WS_BORDER|ES_NUMBER);control(L"BUTTON",L"Cancel",440,280,130,25,20);exhaustiveBox=control(L"BUTTON",L"Exhaustive AUTO",400,135,170,25,0,BS_AUTOCHECKBOX);progressLabel=control(L"STATIC",L"Progress: waiting",15,315,555,24,0);console=control(L"EDIT",L"",15,345,555,230,0,WS_BORDER|WS_VSCROLL|ES_MULTILINE|ES_AUTOVSCROLL|ES_READONLY);SendMessageW(console,EM_SETLIMITTEXT,1000000,0);consoleOriginal=reinterpret_cast<WNDPROC>(SetWindowLongPtrW(console,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(consoleProc)));control(L"STATIC",L"Chain depth",305,585,90,24,0);depthBox=control(L"COMBOBOX",L"",400,585,75,180,0,CBS_DROPDOWNLIST);for(int d=2;d<=8;++d)SendMessageW(depthBox,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(std::to_wstring(d).c_str()));SendMessageW(depthBox,CB_SETCURSEL,0,0);control(L"BUTTON",L"Clear console",15,585,130,26,21);control(L"BUTTON",L"Copy console",155,585,130,26,22);miniBox=control(L"COMBOBOX",L"",15,615,555,150,0,CBS_DROPDOWNLIST);for(auto m:{L"Minification off",L"Reversible minification",L"PNG text metadata removal (loss budget)"})SendMessageW(miniBox,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(m));SendMessageW(miniBox,CB_SETCURSEL,0,0);control(L"STATIC",L"RNG shuffle %",15,650,110,24,0);rngSlider=control(TRACKBAR_CLASSW,L"",130,645,330,35,0,TBS_NOTICKS);SendMessageW(rngSlider,TBM_SETRANGE,TRUE,MAKELONG(0,1000));rngValue=control(L"STATIC",L"0.0000%",475,650,95,24,0);control(L"STATIC",L"Lossy % (risk)",15,690,110,24,0);lossSlider=control(TRACKBAR_CLASSW,L"",130,685,330,35,0,TBS_NOTICKS);SendMessageW(lossSlider,TBM_SETRANGEMAX,TRUE,100000);lossValue=control(L"STATIC",L"0.0000%",475,690,95,24,0);profileBox=control(L"COMBOBOX",L"",15,725,140,130,0,CBS_DROPDOWNLIST);for(auto p:{L"Profile 1",L"Profile 2",L"Profile 3"})SendMessageW(profileBox,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(p));SendMessageW(profileBox,CB_SETCURSEL,0,0);control(L"BUTTON",L"Save profile",165,725,125,26,23);control(L"BUTTON",L"Load profile",300,725,125,26,24);control(L"BUTTON",L"Reset",435,725,135,26,25);initSettings();loadSettings(0);DragAcceptFiles(h,TRUE);return 0;}case WM_HSCROLL:{SetWindowTextW(rngValue,(percent(int(SendMessageW(rngSlider,TBM_GETPOS,0,0)))+L"%").c_str());SetWindowTextW(lossValue,(percent(int(SendMessageW(lossSlider,TBM_GETPOS,0,0)))+L"%").c_str());return 0;}case WM_COMMAND:if(LOWORD(w)==23)saveSettings(1+int(SendMessageW(profileBox,CB_GETCURSEL,0,0)));else if(LOWORD(w)==24)loadSettings(1+int(SendMessageW(profileBox,CB_GETCURSEL,0,0)));else if(LOWORD(w)==25)loadSettings(99);else if(LOWORD(w)==1)browse(input,false);else if(LOWORD(w)==2)browse(output,true);else if(LOWORD(w)==20&&child){if(TerminateProcess(child,2))cancelled=true;}else if(LOWORD(w)==21)SetWindowTextW(console,L"");else if(LOWORD(w)==22){SendMessageW(console,EM_SETSEL,0,-1);SendMessageW(console,WM_COPY,0,0);SendMessageW(console,EM_SETSEL,GetWindowTextLengthW(console),GetWindowTextLengthW(console));}else if(LOWORD(w)>=10&&LOWORD(w)<=13)launch(LOWORD(w)-10);return 0;case WM_DROPFILES:{auto d=reinterpret_cast<HDROP>(w);UINT n=DragQueryFileW(d,0,nullptr,0);std::wstring s(n+1,L'\0');DragQueryFileW(d,0,s.data(),n+1);SetWindowTextW(input,s.c_str());DragFinish(d);return 0;}case WM_TIMER:drain();if(child&&WaitForSingleObject(child,0)==WAIT_OBJECT_0){DWORD code=1;GetExitCodeProcess(child,&code);drain(true);CloseHandle(pipeRead);pipeRead=nullptr;append(L"\r\nExit code: "+std::to_wstring(code)+L"\r\n");append(L"Elapsed: "+std::to_wstring((GetTickCount64()-started)/1000.0)+L" seconds\r\n");operationLog.close();CloseHandle(child);child=nullptr;KillTimer(h,1);SetWindowTextW(status,cancelled?L"Operation cancelled.":code?L"Operation failed. Check console output.":L"Operation completed successfully.");}return 0;case WM_DESTROY:saveSettings(0);if(child){TerminateProcess(child,2);CloseHandle(child);}if(pipeRead)CloseHandle(pipeRead);PostQuitMessage(0);return 0;}return DefWindowProcW(h,m,w,l);}
+-int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){if(std::wstring(args)==L"--version"){MessageBoxW(nullptr,L"RNGSeed 4.0.2",L"Version",MB_OK);return 0;}INITCOMMONCONTROLSEX ic{sizeof(ic),ICC_BAR_CLASSES};InitCommonControlsEx(&ic);WNDCLASSW wc{};wc.lpfnWndProc=proc;wc.hInstance=instance;wc.lpszClassName=L"RNGSeed24";wc.hCursor=LoadCursor(nullptr,IDC_ARROW);wc.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_BTNFACE+1);RegisterClassW(&wc);HWND h=CreateWindowW(wc.lpszClassName,L"RNGSeed 4.0.2",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,CW_USEDEFAULT,CW_USEDEFAULT,610,820,nullptr,nullptr,instance,nullptr);if(!h)return 1;ShowWindow(h,show);MSG msg;while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}return 0;}
++static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){switch(m){case WM_CREATE:{window=h;control(L"STATIC",L"Input file / seed",15,15,450,20,0);input=control(L"EDIT",L"",15,38,460,25,0,WS_BORDER|ES_AUTOHSCROLL);control(L"BUTTON",L"Browse",485,38,85,25,1);control(L"STATIC",L"Output (optional)",15,75,450,20,0);output=control(L"EDIT",L"",15,98,460,25,0,WS_BORDER|ES_AUTOHSCROLL);control(L"BUTTON",L"Browse",485,98,85,25,2);control(L"STATIC",L"Level",15,138,55,22,0);level=control(L"COMBOBOX",L"",75,135,80,250,0,CBS_DROPDOWNLIST);for(int i=0;i<=20;++i)SendMessageW(level,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(std::to_wstring(i).c_str()));SendMessageW(level,CB_SETCURSEL,12,0);control(L"STATIC",L"Codec",180,138,60,22,0);codec=control(L"COMBOBOX",L"",240,135,150,250,0,CBS_DROPDOWNLIST);for(auto c:{L"auto",L"ultimate",L"native-lz4",L"native-zstd",L"native-xz",L"lz4",L"zstd",L"lzma2",L"raw",L"procedural",L"hybrid",L"context",L"patterns"})SendMessageW(codec,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(c));SendMessageW(codec,CB_SETCURSEL,0,0);control(L"STATIC",L"Short seed limit",15,161,110,20,0);shortBox=control(L"EDIT",L"128",130,158,65,24,0,WS_BORDER|ES_NUMBER);control(L"BUTTON",L"Print short seed",205,158,145,24,14);patternsBox=control(L"BUTTON",L"Pattern search",365,158,185,24,0,BS_AUTOCHECKBOX);SendMessageW(patternsBox,BM_SETCHECK,BST_CHECKED,0);const wchar_t* labels[]={L"Encode",L"Restore",L"Verify",L"Inspect"};for(int i=0;i<4;++i)control(L"BUTTON",labels[i],15+i*140,185,130,32,10+i);status=control(L"STATIC",L"Ready — drop a file here.",15,235,555,45,0);control(L"STATIC",L"Threads",15,280,65,22,0);threadsBox=control(L"EDIT",L"8",85,280,65,24,0,WS_BORDER|ES_NUMBER);control(L"STATIC",L"Memory MiB",170,280,100,22,0);memoryBox=control(L"EDIT",L"1024",275,280,85,24,0,WS_BORDER|ES_NUMBER);control(L"BUTTON",L"Cancel",440,280,130,25,20);exhaustiveBox=control(L"BUTTON",L"Exhaustive AUTO",400,135,170,25,0,BS_AUTOCHECKBOX);progressLabel=control(L"STATIC",L"Progress: waiting",15,315,555,24,0);console=control(L"EDIT",L"",15,345,555,230,0,WS_BORDER|WS_VSCROLL|ES_MULTILINE|ES_AUTOVSCROLL|ES_READONLY);SendMessageW(console,EM_SETLIMITTEXT,1000000,0);consoleOriginal=reinterpret_cast<WNDPROC>(SetWindowLongPtrW(console,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(consoleProc)));control(L"STATIC",L"Chain depth",305,585,90,24,0);depthBox=control(L"COMBOBOX",L"",400,585,75,180,0,CBS_DROPDOWNLIST);for(int d=2;d<=8;++d)SendMessageW(depthBox,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(std::to_wstring(d).c_str()));SendMessageW(depthBox,CB_SETCURSEL,0,0);control(L"BUTTON",L"Clear console",15,585,130,26,21);control(L"BUTTON",L"Copy console",155,585,130,26,22);miniBox=control(L"COMBOBOX",L"",15,615,555,150,0,CBS_DROPDOWNLIST);for(auto m:{L"Minification off",L"Reversible minification",L"PNG text metadata removal (loss budget)"})SendMessageW(miniBox,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(m));SendMessageW(miniBox,CB_SETCURSEL,0,0);control(L"STATIC",L"RNG shuffle %",15,650,110,24,0);rngSlider=control(TRACKBAR_CLASSW,L"",130,645,330,35,0,TBS_NOTICKS);SendMessageW(rngSlider,TBM_SETRANGE,TRUE,MAKELONG(0,1000));rngValue=control(L"STATIC",L"0.0000%",475,650,95,24,0);control(L"STATIC",L"Lossy % (risk)",15,690,110,24,0);lossSlider=control(TRACKBAR_CLASSW,L"",130,685,330,35,0,TBS_NOTICKS);SendMessageW(lossSlider,TBM_SETRANGEMAX,TRUE,100000);lossValue=control(L"STATIC",L"0.0000%",475,690,95,24,0);profileBox=control(L"COMBOBOX",L"",15,725,140,130,0,CBS_DROPDOWNLIST);for(auto p:{L"Profile 1",L"Profile 2",L"Profile 3"})SendMessageW(profileBox,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(p));SendMessageW(profileBox,CB_SETCURSEL,0,0);control(L"BUTTON",L"Save profile",165,725,125,26,23);control(L"BUTTON",L"Load profile",300,725,125,26,24);control(L"BUTTON",L"Reset",435,725,135,26,25);control(L"STATIC",L"Shared dictionary (optional)",15,760,555,20,0);dictionaryBox=control(L"EDIT",L"",15,782,370,25,0,WS_BORDER|ES_AUTOHSCROLL);control(L"BUTTON",L"Browse",395,782,85,25,26);control(L"BUTTON",L"Clear",490,782,80,25,27);initSettings();loadSettings(0);DragAcceptFiles(h,TRUE);return 0;}case WM_HSCROLL:{SetWindowTextW(rngValue,(percent(int(SendMessageW(rngSlider,TBM_GETPOS,0,0)))+L"%").c_str());SetWindowTextW(lossValue,(percent(int(SendMessageW(lossSlider,TBM_GETPOS,0,0)))+L"%").c_str());return 0;}case WM_COMMAND:if(LOWORD(w)==26)browse(dictionaryBox,false);else if(LOWORD(w)==27)SetWindowTextW(dictionaryBox,L"");else if(LOWORD(w)==23)saveSettings(1+int(SendMessageW(profileBox,CB_GETCURSEL,0,0)));else if(LOWORD(w)==24)loadSettings(1+int(SendMessageW(profileBox,CB_GETCURSEL,0,0)));else if(LOWORD(w)==25)loadSettings(99);else if(LOWORD(w)==1)browse(input,false);else if(LOWORD(w)==2)browse(output,true);else if(LOWORD(w)==20&&child){if(TerminateProcess(child,2))cancelled=true;}else if(LOWORD(w)==21)SetWindowTextW(console,L"");else if(LOWORD(w)==22){SendMessageW(console,EM_SETSEL,0,-1);SendMessageW(console,WM_COPY,0,0);SendMessageW(console,EM_SETSEL,GetWindowTextLengthW(console),GetWindowTextLengthW(console));}else if(LOWORD(w)>=10&&LOWORD(w)<=14)launch(LOWORD(w)-10);return 0;case WM_DROPFILES:{auto d=reinterpret_cast<HDROP>(w);UINT n=DragQueryFileW(d,0,nullptr,0);std::wstring s(n+1,L'\0');DragQueryFileW(d,0,s.data(),n+1);SetWindowTextW(input,s.c_str());DragFinish(d);return 0;}case WM_TIMER:drain();if(child&&WaitForSingleObject(child,0)==WAIT_OBJECT_0){DWORD code=1;GetExitCodeProcess(child,&code);drain(true);CloseHandle(pipeRead);pipeRead=nullptr;append(L"\r\nExit code: "+std::to_wstring(code)+L"\r\n");append(L"Elapsed: "+std::to_wstring((GetTickCount64()-started)/1000.0)+L" seconds\r\n");operationLog.close();CloseHandle(child);child=nullptr;KillTimer(h,1);SetWindowTextW(status,cancelled?L"Operation cancelled.":code?L"Operation failed. Check console output.":L"Operation completed successfully.");}return 0;case WM_DESTROY:saveSettings(0);if(child){TerminateProcess(child,2);CloseHandle(child);}if(pipeRead)CloseHandle(pipeRead);PostQuitMessage(0);return 0;}return DefWindowProcW(h,m,w,l);}
++int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show){if(std::wstring(args)==L"--version"){MessageBoxW(nullptr,L"RNGSeed 4.1",L"Version",MB_OK);return 0;}INITCOMMONCONTROLSEX ic{sizeof(ic),ICC_BAR_CLASSES};InitCommonControlsEx(&ic);WNDCLASSW wc{};wc.lpfnWndProc=proc;wc.hInstance=instance;wc.lpszClassName=L"RNGSeed24";wc.hCursor=LoadCursor(nullptr,IDC_ARROW);wc.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_BTNFACE+1);RegisterClassW(&wc);HWND h=CreateWindowW(wc.lpszClassName,L"RNGSeed 4.1",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,CW_USEDEFAULT,CW_USEDEFAULT,610,875,nullptr,nullptr,instance,nullptr);if(!h)return 1;ShowWindow(h,show);MSG msg;while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}return 0;}
+--- 4.0.2/CMakeLists.txt
++++ 4.1/CMakeLists.txt
+@@ -1,5 +1,5 @@
+ cmake_minimum_required(VERSION 3.26)
+-project(rngseed VERSION 4.0.2 LANGUAGES CXX)
++project(rngseed VERSION 4.1 LANGUAGES CXX)
+ set(CMAKE_CXX_STANDARD 17)
+ if(NOT MSVC)
+  set(CMAKE_CXX_FLAGS "-O6 -Wall --static -s")
+--- 4.0.2/build-win64.cmd
++++ 4.1/build-win64.cmd
+@@ -6,10 +6,10 @@
+  exit /b 1
+ )
+ "%VCPKG_ROOT%\vcpkg.exe" install lz4:x64-windows-static zstd:x64-windows-static liblzma:x64-windows-static || exit /b 1
+-cmake -S . -B build-win64-402 -G "Visual Studio 17 2022" -A x64 -DCMAKE_TOOLCHAIN_FILE="%VCPKG_ROOT%/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static || exit /b 1
+-cmake --build build-win64-402 --config Release || exit /b 1
++cmake -S . -B build-win64-41 -G "Visual Studio 17 2022" -A x64 -DCMAKE_TOOLCHAIN_FILE="%VCPKG_ROOT%/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static || exit /b 1
++cmake --build build-win64-41 --config Release || exit /b 1
+ if not exist dist mkdir dist
+-copy /y build-win64-402\Release\rngenc.exe dist\ || exit /b 1
+-copy /y build-win64-402\Release\rnggen.exe dist\ || exit /b 1
+-copy /y build-win64-402\Release\rngseed.exe dist\ || exit /b 1
++copy /y build-win64-41\Release\rngenc.exe dist\ || exit /b 1
++copy /y build-win64-41\Release\rnggen.exe dist\ || exit /b 1
++copy /y build-win64-41\Release\rngseed.exe dist\ || exit /b 1
+ echo Check dependencies using dumpbin /dependents dist\rngenc.exe and dist\rnggen.exe
+--- 4.0.2/README.md
++++ 4.1/README.md
+@@ -1,4 +1,4 @@
+-See README-4.0.2.md for the latest release changes.
++See README-4.1.md for the latest release changes.
+ 
+ # RNGSeed 1.9 — static builds and verification
+ 
+@@ -86,3 +86,6 @@
+ 
+ ## Version 4.0.2
+ See [README-4.0.2.md](README-4.0.2.md) for the staging rewrite and clean-build instructions.
++
++## Version 4.1
++See [README-4.1.md](README-4.1.md) for the pattern engine, dictionary corpus, compact text seeds and compatibility details.
+--- /dev/null
++++ 4.1/README-4.1.md
+@@ -0,0 +1,162 @@
++# RNGSeed 4.1 — intelligent pattern schemas
++
++Based on 4.0.2. Retains its no-replacement staging implementation and static
++Windows x64 build configuration. A seed must encode all information necessary
++to reconstruct the input. No general lossless algorithm can guarantee that an
++arbitrary 3 MiB MP3, ROM or other file fits into a manually typed seed.
++This release makes very short seeds possible for highly structured input and
++keeps the previous compression candidate when the new search does not improve it.
++
++## Usage
++
++```
++rngenc input.bin 12 --file input.rngseed
++rnggen --file input.rngseed --output restored.bin
++rngenc input.bin 12 --codec patterns --file input.rngseed
++rngenc input.bin 12 --short 128
++rnggen RO.<printed-seed> --output restored.bin
++rngenc input.bin 12 --no-patterns --file old-style.rngseed
++```
++
++AUTO levels 6–20 compare complete legacy and new pattern candidates, including
++all headers and verification bytes. With a requested dictionary or short
++limit, AUTO levels 1–5 also try patterns. No increase in final seed size versus
++the same settings with --no-patterns, provided both operations succeed and
++input is unchanged. Compression is heuristic, not globally optimal.
++Forced native chains/manual codecs retain their original behavior.
++Forced patterns mode is independent of legacy search and is lossless only;
++turn off minify, shuffle, lossy and Ultimate in that mode. The level controls
++search effort (even level 0 in the explicitly selected patterns codec).
++Pattern search uses one coordinator worker; legacy codecs keep their original
++parallel scheduling. Pattern windows are 4, 8 or 16 MiB depending on memory.
++128 MiB minimum configured budget; actual memory use is an estimate.
++
++`--short N` measures the actual printable Base64URL seed length (including the
++prefix). Allowed limit 16–30000 chars. It returns an error and produces no
++output if the smallest searched candidate exceeds it. It is lossless only.
++It does NOT remove data or invent an approximate seed. `--file` may also be
++specified with --short if the binary seed is desired; the same limit applies.
++The RO. format is case-sensitive. Both executables must support version 4.1.
++
++Verified example (3 MiB of zero bytes, filename fill3m.bin, 87 chars):
++```
++RO.Uk5HGApmaWxsM20uYmlugIDAAQCAgMABAAWBgIAYALvQXPYJesmx-J6inSVCwbe2fuRoSDk4lfWp5D-h9iHl
++```
++An exact seeded-MT19937 example (3 MiB of 32-bit little-endian output, seed 41,
++filename mt3m.bin, 86 characters):
++```
++RO.Uk5HGAhtdDNtLmJpboCAwAEAgIDAAQAGjYCAGAgpHS4uzgj_REBSBIRInDtCqjnMyMxBOTMnDQx19JI6q_s
++```
++Both examples reconstruct synthetic data, not MP3 audio. All information is
++derived from the supplied input; arbitrary audio payloads cannot be replaced
++by guessed melodies or RNG states.
++
++## Shared dictionaries across your files
++
++A shared dictionary is an optional external, user-owned reference file
++(1 byte–32 MiB). Use an existing file or build a deduplicated corpus:
++
++```
++rngenc --make-dictionary music.rngdict track1.mp3 track2.mp3 track3.mp3
++rngenc track4.mp3 12 --dictionary music.rngdict --file track4.rngseed
++rnggen --file track4.rngseed --dictionary music.rngdict --output restored.mp3
++rnggen --inspect --file track4.rngseed
++rnggen --verify --file track4.rngseed --dictionary music.rngdict
++```
++
++The builder reads files in argument order, cuts content-defined chunks (512
++to 16384 bytes), checks exact equality for duplicate chunks, and concatenates
++unique chunks up to the 32 MiB cap. It may leave up to 16 KiB unused to avoid
++overflow and stops when near the cap. It is not a remote database or a
++trained optimal dictionary. No original files are altered; the dictionary is
++a new output file. Use only files you have the right to use.
++
++AUTO and forced patterns compare standalone and shared candidates. A shared
++seed records the full SHA-256 fingerprint of its dictionary; decoding fails
++without the exact dictionary. If the standalone or legacy seed wins no
++dictionary is needed. Keep the dictionary alongside your seeds. Its size is
++not included in the individual seed size; reference savings are most useful
++when both machines have the same corpus. The dictionary matcher detects
++exact byte substrings, not arbitrary bit-offset matches or semantic audio
++similarity. No external fetching or built-in song/ROM asset library.
++
++## Pattern engine
++
++- Literal records and zero/constant runs.
++- Byte ramp and quadratic finite differences.
++- Periodic tiles: small periods and common record sizes.
++- Numbered definitions (up to 4096 tiles, at most 2 MiB per window) and
++  nonadjacent pattern-ID references. Identical tiles are defined once.
++- Exact overlapping history references, arbitrary byte-offset probes
++  against a bounded hash index; longest discovered matches are considered.
++- External dictionary offsets, validated against the shared corpus.
++- xorshift32, LCG32, xorshift64 and SplitMix64 recipes.
++- At level 16+, bounded small-seed recovery for standard MT19937, MT19937-64
++  and minstd_rand integer engines, in both byte orders. Search seeds 0–4095
++  (0–65535 at level 20), require exact prefix and full-window match. This is
++  not a universal PRNG reverse-engineering algorithm.
++- Little/big endian 16/32/64-bit arithmetic word counters.
++- Little/big endian 64-bit Fibonacci, second finite difference, alternating
++  XOR and LCG64 sequences.
++- 1/2/4-bit packed alphabets of 2–16 distinct byte values.
++- Zstandard second-stage compression of the recipe stream, retaining it
++  only when the complete window is smaller.
++- At higher effort, automatic repeated-record stride detection with
++  byte-lane transposition and optional delta planes; Zstandard / LZMA2
++  candidates are compared against the recipe.
++- MPEG Layer III frame-header recognition and full frame-lane transposition
++  (including variable frame lengths, padding, prefix and suffix bytes).
++  This rearranges bytes; it does not decode or alter audio. The result is
++  compressed with Zstandard/LZMA2 and compared with the recipe.
++
++All pattern candidates must reconstruct the original bytes exactly and pass
++full SHA-256 verification before publication. No guessing or silent loss.
++Existing explicitly selected lossy preprocessing is still available through
++the legacy path. If AUTO selects a pattern seed it is lossless.
++
++## Format v24 (RO. text form)
++
++Standard RNG header: "RNG" + byte 24, varint filename length, UTF-8 filename,
++varint reconstructed size. One flags byte (0 standalone, 1 external corpus),
++then the 32-byte dictionary SHA-256 if flags=1.
++For each window until output size is reached:
++- varint decoded byte count, single byte mode, varint stored payload size.
++- If mode > 0, varint expanded payload size.
++- Modes 2/4 additionally store varint stride and one delta flag byte.
++- Stored payload. Mode 0 is raw script, 1 Zstd-compressed script,
++  2 Zstd byte-lane transform, 3 Zstd frame-lane transform,
++  4 XZ/LZMA2 byte-lane transform, 5 XZ/LZMA2 frame-lane transform.
++- End of stream: full 32-byte SHA-256 of the original/reconstructed file.
++
++Script tags are unsigned varints: decoded length * 16 + opcode (0..15).
++See patterns.hpp for exact payload schema and bounded validation. The v24
++lossless format uses one digest, not the duplicated v23 original/reconstructed
++SHA envelope, saving header space even for very short recipes.
++Old seeds remain readable by 4.1. Older RNGSeed versions cannot decode v24.
++Default AUTO can still output legacy v23 if it is smaller. Printable RN.
++remains supported.
++
++## GUI and build
++
++New patterns codec, Pattern search toggle (AUTO/Ultimate), optional shared
++dictionary path, and Print short seed button with editable length limit.
++Restore/Verify/Inspect accept a printable seed in the input field as well as
++a seed file path. Existing console, settings, and no-overwrite behavior remain.
++Use the new controls with lossless settings when appropriate; a selected
++dictionary implies the pattern search must run. The dictionary path is not
++persisted to profiles to avoid accidentally depending on an old reference file.
++
++Extract into a new directory and build with your normal MinGW x64 setup:
++
++```
++cmake -S . -B build-41 -G "MinGW Makefiles"
++cmake --build build-41 --clean-first
++make -B -f Makefile.gui
++```
++
++The CMake build includes all three executables on Windows; the GUI Makefile
++is optional for standalone rebuild. Preserves -O6 -Wall --static -s.
++For MSVC/vcpkg, use build-win64.cmd (build-win64-41).
++Check rngenc --version, rnggen --version, and GUI title: 4.1.
++Run tests/pattern41.py BUILD [OLD_BUILD] and tests/staging41.py BUILD.
++See TEST-RESULTS-4.1.txt for actual results and limitations.
+--- /dev/null
++++ 4.1/tests/pattern41.py
+@@ -0,0 +1,128 @@
++"""CLI tests + controlled benchmarks. Usage: python tests/pattern41.py BUILD [OLD_BUILD]."""
++import pathlib, random, subprocess, sys, tempfile, os, struct, time
++build=pathlib.Path(sys.argv[1]).resolve()
++old=pathlib.Path(sys.argv[2]).resolve() if len(sys.argv)>2 else None
++suffix=".exe" if os.name=="nt" else ""
++enc,gen=[build/(x+suffix) for x in ("rngenc","rnggen")]
++def run(*args,ok=True):
++    p=subprocess.run([str(x) for x in args],capture_output=True,timeout=240)
++    assert (p.returncode==0)==ok,(args,p.stderr.decode(errors="replace")[-3000:])
++    return p.stdout,p.stderr.decode(errors="replace")
++assert run(enc,"--version")[0].strip()==b"RNGSeed 4.1"
++assert run(gen,"--version")[0].strip()==b"RNGSeed 4.1"
++r=random.Random(41)
++def words32(n,mode):
++    x=0x12345678; b=bytearray()
++    for _ in range(n):
++        b+=struct.pack("<I",x)
++        if mode=="xor":
++            x^=(x<<13)&0xffffffff;x^=x>>17;x^=(x<<5)&0xffffffff
++        else:x=(x*1664525+1013904223)&0xffffffff
++    return bytes(b)
++def mt32(seed,n):
++    # Standard MT19937 single-integer initialization, not Python Random's seeding.
++    mask=0xffffffff; state=[seed]
++    for j in range(1,624):
++        x=state[-1];state.append((1812433253*(x^(x>>30))+j)&mask)
++    out=bytearray()
++    for j in range(n):
++        k=j%624
++        if k==0:
++            for q in range(624):
++                x=(state[q]&0x80000000)|(state[(q+1)%624]&0x7fffffff)
++                state[q]=state[(q+397)%624]^(x>>1)^(0x9908b0df if x&1 else 0)
++        x=state[k];x^=x>>11;x^=(x<<7)&0x9d2c5680;x^=(x<<15)&0xefc60000;x^=x>>18
++        out+=struct.pack("<I",x&mask)
++    return bytes(out)
++def words64(n,mode):
++    a,b=5,8; out=bytearray();mask=(1<<64)-1
++    for _ in range(n):
++        out+=struct.pack(">Q" if mode=="fib" else "<Q",a)
++        if mode=="fib": a,b=b,(a+b)&mask
++        else: a^=(a<<13)&mask;a^=a>>7;a^=(a<<17)&mask
++    return bytes(out)
++# Fake packet framing, no audio or protected content. Sparse payloads,
++# repeated templates, variable fields, repeated empty regions.
++motifs=[r.randbytes(96) for _ in range(48)]
++packets=[]
++for j in range(6144):
++    payload=motifs[j%48]+r.randbytes(20 if j%9 else 55)
++    packets.append(b"PKT!"+struct.pack(">H",j%65536)+payload+b"\0"*(512-6-len(payload)))
++framed=b"".join(packets)
++# MPEG-header-shaped synthetic bytes, not an audio recording or valid audio stream.
++frames=[]
++for j in range(7500):
++    pad=j%2; width=417+pad
++    header=bytes([0xff,0xfb,0x90|(pad<<1),j%4])
++    payload=motifs[j%48]+r.randbytes(24)+b"\0"*(width-4-120)
++    frames.append(header+payload)
++fake_mp3=b"TAG"+b"".join(frames)+b"END"
++cases=[
++    ("fill3m.bin",b"\0"*(3*1024*1024)),
++    ("ramp.bin",bytes(range(256))*12288),
++    ("quadratic.bin",bytes((j*j+7*j+3)&255 for j in range(262144))),
++    ("xor32.bin",words32(131072,"xor")),
++    ("lcg32.bin",words32(65536,"lcg")),
++    ("xor64.bin",words64(65536,"xor")),
++    ("fib64.bin",words64(65536,"fib")),
++    ("counter.bin",b"".join(struct.pack(">I",(j*53+12)&0xffffffff) for j in range(65536))),
++    ("tile.bin", (b"abcdefghijklmno"*3000+b"\xaa"*2048)*4),
++    ("alphabet.bin",bytes(r.choice((1,127,151,255)) for _ in range(32768))),
++    ("framed3m.bin",framed),
++    ("mpeg-shaped.bin",fake_mp3),
++    ("random.bin",r.randbytes(64*1024)),
++    ("empty.bin",b""),
++]
++with tempfile.TemporaryDirectory() as tmp:
++    p=pathlib.Path(tmp); seed=p/"out.rngseed"; restored=p/"restored.bin"
++    stale=p/".rngseed-tmp-old";stale.mkdir();(stale/"data").write_bytes(b"preserve")
++    for name,data in cases:
++        source=p/name;source.write_bytes(data)
++        _,log=run(enc,source,12,"--codec","patterns","--file",seed)
++        assert seed.read_bytes()[:4]==b"RNG\x18"
++        run(gen,"--verify","--file",seed)
++        run(gen,"--file",seed,"--output",restored)
++        assert restored.read_bytes()==data and source.read_bytes()==data
++        print("PASS pattern",name,len(data),"->",seed.stat().st_size,log.split("Pattern recipes:")[-1].splitlines()[0],flush=True)
++        seed.unlink();restored.unlink()
++    source=p/"fill3m.bin"
++    printable,log=run(enc,source,12,"--codec","patterns","--short","128")
++    s=printable.decode().strip()
++    assert s.startswith("RO.") and len(s)<=128
++    run(gen,s,"--output",restored);assert restored.read_bytes()==source.read_bytes();restored.unlink()
++    print("PASS hand-typed seed",len(s),"characters",flush=True)
++    _,log=run(enc,p/"random.bin",12,"--short","128","--file",seed,ok=False)
++    assert "No output created" in log and not seed.exists()
++    rng=p/"mt3m.bin";rng.write_bytes(mt32(41,3*1024*1024//4))
++    printed,log=run(enc,rng,16,"--codec","patterns","--short","128")
++    code=printed.decode().strip();assert len(code)<=128 and "Exact seeded RNG schema" in log
++    run(gen,code,"--output",restored);assert restored.read_bytes()==rng.read_bytes()
++    print("PASS MT19937 3 MiB ->",len(code),"characters",code,flush=True);restored.unlink()
++    # Dictionary references to user-supplied files. Missing/wrong dict fails.
++    dictionary=p/"reference.bin";reference=p/"reference-source.bin";reference.write_bytes(r.randbytes(512*1024))
++    run(enc,"--make-dictionary",dictionary,reference,reference)
++    dict_len=dictionary.stat().st_size;assert dict_len
++    assert dict_len<=reference.stat().st_size
++    assert reference.read_bytes()[:32]==dictionary.read_bytes()[:32]
++    source=p/"related.bin";source.write_bytes(dictionary.read_bytes()[1234:401234])
++    run(enc,source,12,"--codec","patterns","--dictionary",dictionary,"--file",seed)
++    size=seed.stat().st_size;assert size<160
++    run(gen,"--file",seed,"--output",restored,ok=False);assert not restored.exists()
++    run(gen,"--file",seed,"--dictionary",p/"random.bin","--output",restored,ok=False);assert not restored.exists()
++    run(gen,"--file",seed,"--dictionary",dictionary,"--output",restored);assert restored.read_bytes()==source.read_bytes()
++    print("PASS shared dictionary",len(source.read_bytes()),"->",size,"bytes",flush=True)
++    restored.unlink();seed.unlink()
++    # Corrupt seed rejected, no original or pre-existing output overwritten.
++    run(enc,p/"fill3m.bin",12,"--codec","patterns","--file",seed);bad=bytearray(seed.read_bytes());bad[-1]^=1;seed.write_bytes(bad)
++    run(gen,"--file",seed,"--output",restored,ok=False);assert not restored.exists();seed.unlink()
++    assert list(p.glob(".rngseed-tmp-*"))==[stale] and (stale/"data").read_bytes()==b"preserve"
++    for name in ["fill3m.bin","ramp.bin","xor32.bin","framed3m.bin","mpeg-shaped.bin","random.bin"]:
++        source=p/name
++        t=time.monotonic();run(enc,source,12,"--no-patterns","--file",seed);baseline=seed.stat().st_size;baseline_t=time.monotonic()-t;seed.unlink()
++        if old:
++            run(old/("rngenc"+suffix),source,12,"--file",seed);assert seed.stat().st_size==baseline;seed.unlink()
++        t=time.monotonic();run(enc,source,12,"--file",seed);new=seed.stat().st_size;elapsed=time.monotonic()-t
++        assert new<=baseline;run(gen,"--file",seed,"--output",restored);assert restored.read_bytes()==source.read_bytes()
++        print("BENCH",name,source.stat().st_size,baseline,new,round(baseline_t,3),round(elapsed,3),flush=True)
++        seed.unlink();restored.unlink()
++print("All 4.1 pattern tests passed")
+--- /dev/null
++++ 4.1/tests/pattern_unit.cpp
+@@ -0,0 +1,30 @@
++// Exercises actual implementation without invoking CLI parsing.
++#define ENCODER
++#define main rngseed_program_main
++#define wmain rngseed_program_wmain
++#include "../rng.cpp"
++#undef main
++#undef wmain
++#include <cassert>
++int main(){
++ using namespace pat;
++ auto rec=[](unsigned op,size_t n,string p){string s;record(s,n,op,p);return s;};
++ string s=rec(FILL,64,"A")+rec(RAMP,256,string{char(0),char(1)});
++ string def;appendv(def,8);def+="PATTERN!";
++ s+=rec(DEFINE,80,def);string ref;appendv(ref,0);s+=rec(REFERENCE,80,ref);
++ auto b=expand(s,480,{});assert(b.size()==480&&string(b.data()+320,80)==string(b.data()+400,80));
++ string back;appendv(back,8);s+=rec(BACKREF,80,back);
++ assert(expand(s,560,{}).size()==560);
++ // Schema transposition of synthetic MPEG-header-shaped bytes (no audio).
++ B framed={'T','A','G'};
++ for(unsigned j=0;j<22;++j){size_t n=417+j%2;B frame(n,char(j));frame[0]=char(0xff);frame[1]=char(0xfb);frame[2]=char(0x90|((j%2)<<1));frame[3]=char(j%4);framed.insert(framed.end(),frame.begin(),frame.end());}
++ auto f=frame(framed);assert(!f.empty()&&unframe(f,framed.size())==framed);
++ B data(80000);for(size_t j=0;j<data.size();++j)data[j]=char(j*53+j/123);
++ for(unsigned stride:{2,4,17,417,512})for(bool delta:{false,true})assert(transform(transform(data,stride,delta,false),stride,delta,true)==data);
++ B rng(262144);mt19937 engine(41);for(size_t j=0;j<rng.size();j+=4){auto x=engine();for(unsigned k=0;k<4;++k)rng[j+k]=char(x>>(k*8));}
++ auto recipe=script(rng,16,{},{});assert(recipe.bytes.size()<16&&expand(recipe.bytes,rng.size(),{})==rng);
++ bool caught=false;try{expand(rec(BACKREF,5,back),5,{});}catch(const exception&){caught=true;}assert(caught);
++ caught=false;try{expand(rec(REFERENCE,8,ref),8,{});}catch(const exception&){caught=true;}assert(caught);
++ caught=false;try{expand(rec(EXTERNAL,8,ref),8,{});}catch(const exception&){caught=true;}assert(caught);
++ cout<<"PASS pattern IDs, history, MPEG frame permutation, stride inversion and malformed references\n";
++}
+--- /dev/null
++++ 4.1/tests/staging41.py
+@@ -0,0 +1,111 @@
++"""Full CLI staging regression: python tests/staging41.py <build-dir>."""
++import concurrent.futures as futures
++import os
++import pathlib
++import random
++import subprocess
++import sys
++import tempfile
++import struct
++import zlib
++
++build = pathlib.Path(sys.argv[1]).resolve()
++suffix = ".exe" if os.name == "nt" else ""
++enc, gen = (build / (x + suffix) for x in ("rngenc", "rnggen"))
++def run(*args, ok=True):
++    proc = subprocess.run([str(a) for a in args], capture_output=True, timeout=180)
++    msg = proc.stderr.decode(errors="replace")
++    assert (proc.returncode == 0) == ok, (args, proc.returncode, msg)
++    return proc.stdout, msg
++for exe in (enc, gen):
++    assert run(exe, "--version")[0].strip() == b"RNGSeed 4.1"
++with tempfile.TemporaryDirectory() as scratch:
++    p = pathlib.Path(scratch)
++    stale = p / ".rngseed-tmp-stale"
++    stale.mkdir()
++    (stale / "data").write_bytes(b"must survive")
++    source = p / "input spaced.bin"
++    seed = p / "output.rngseed"
++    restored = p / "restored.bin"
++    prefix = random.Random(402).randbytes(45000)
++    data = prefix * 7 + b"123456789" * 1500
++    source.write_bytes(data)
++    def clean():
++        assert list(p.glob(".rngseed-tmp-*")) == [stale]
++        assert (stale / "data").read_bytes() == b"must survive"
++        assert source.read_bytes() == data
++    for label, level, options in [
++        ("AUTO first", 12, []), ("AUTO repeated", 12, []),
++        ("Ultimate", 3, ["--ultimate", "--depth", "3"]),
++        ("native LZ4", 3, ["--native-lz4"]),
++        ("native Zstd", 3, ["--native-zstd"]),
++        ("native XZ", 3, ["--native-xz"]),
++        ("reversible shuffle", 3, ["--rng", "0.1"]),
++        ("lossless minify", 3, ["--minify", "reversible"]),
++    ]:
++        _, log = run(enc, source, level, "--threads", 4, "--memory", 1024,
++                     "--progress", "--file", seed, *options)
++        assert "RNGSeed 4.1 (pattern engine; unique-stage publication)" in log
++        assert "Publishing verified seed" in log
++        assert seed.read_bytes()[:4] in (b"RNG\x17", b"RNG\x18")
++        run(gen, "--verify", "--file", seed)
++        run(gen, "--file", seed, "--output", restored)
++        assert restored.read_bytes() == data
++        old = seed.read_bytes()
++        assert "Final output already exists" in run(enc, source, 0, "--file", seed, ok=False)[1]
++        assert seed.read_bytes() == old
++        assert "Final output already exists" in run(gen, "--file", seed, "--output", source, ok=False)[1]
++        restored.unlink()
++        seed.unlink()
++        clean()
++        print("PASS", label, flush=True)
++    # Metadata wrapper must select a fresh stage, not replace the raw seed.
++    def png_chunk(kind, payload):
++        return (struct.pack(">I", len(payload)) + kind + payload +
++                struct.pack(">I", zlib.crc32(kind + payload) & 0xffffffff))
++    img = p / "metadata.png"
++    rows = random.Random(403)
++    pixels = b"".join(b"\0" + rows.randbytes(128 * 3) for _ in range(128))
++    sig = b"\x89PNG\r\n\x1a\n"
++    ihdr = png_chunk(b"IHDR", struct.pack(">IIBBBBB", 128, 128, 8, 2, 0, 0, 0))
++    idat = png_chunk(b"IDAT", zlib.compress(pixels))
++    iend = png_chunk(b"IEND", b"")
++    metadata = png_chunk(b"tEXt", b"Comment\0" + bytes(rows.randrange(32, 127) for _ in range(3000)))
++    image = sig + ihdr + metadata + idat + iend
++    img.write_bytes(image)
++    _, log = run(enc, img, 0, "--codec", "raw", "--minify", "metadata", "--lossy", "10", "--file", seed)
++    assert "Metadata candidate accepted" in log
++    run(gen, "--file", seed, "--output", restored)
++    assert restored.read_bytes() == sig + ihdr + idat + iend
++    assert img.read_bytes() == image
++    seed.unlink(); restored.unlink(); clean()
++    print("PASS PNG metadata candidate selection", flush=True)
++    # Explicit attempt to encode over the input.
++    run(enc, source, 0, "--file", source, ok=False)
++    clean()
++    # Small printable seed round trip.
++    tiny = p / "tiny.bin"
++    tiny.write_bytes(b"abc" * 25)
++    printed, _ = run(enc, tiny, 3)
++    run(gen, printed.decode().strip(), "--output", restored)
++    assert restored.read_bytes() == tiny.read_bytes()
++    restored.unlink()
++    # Corrupt seed must not leave an output or a private directory.
++    run(enc, source, 0, "--file", seed)
++    seed.write_bytes(seed.read_bytes()[:-1])
++    run(gen, "--file", seed, "--output", restored, ok=False)
++    assert not restored.exists()
++    seed.unlink()
++    clean()
++    # Simultaneous processes writing the same destination: one must lose safely.
++    def race():
++        return subprocess.run([str(enc), str(source), "0", "--file", str(seed)],
++                              capture_output=True, timeout=180).returncode
++    with futures.ThreadPoolExecutor(2) as pool:
++        jobs = [pool.submit(race) for _ in range(2)]
++        assert sorted(j.result() for j in jobs) == [0, 1]
++    run(gen, "--file", seed, "--output", restored)
++    assert restored.read_bytes() == data
++    clean()
++    print("PASS printable, corrupted seed cleanup, same-output process race, stale folder and original preservation")
++print("All 4.1 CLI staging tests passed")
