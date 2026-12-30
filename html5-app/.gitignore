@@ -1,0 +1,8 @@
+
+build/
+
+*.log
+
+rng*.exe
+
+dir2exe/rng*.exe

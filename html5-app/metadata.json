@@ -1,0 +1,5 @@
+{
+  "name": "RNGSeed",
+  "description": "Lossless pattern, procedural, hybrid, and dictionary seed compressor and verifier (web port of layeraudioai/rngseed).",
+  "requestFramePermissions": []
+}
