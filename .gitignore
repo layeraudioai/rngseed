@@ -3,4 +3,6 @@ build/
 
 *.log
 
-*.exe
+rng*.exe
+
+dir2exe/rng*.exe
