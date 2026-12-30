@@ -12,8 +12,8 @@ def run(*args,ok=True):
     return p.stdout,log
 def aio(dest,files,**kwargs):
     return run(enc,"--aio",dest,"--dict-limit-kib",64,"--level",6,"--memory",512,"--threads",2,"--",*files,**kwargs)
-assert run(enc,"--version")[0].strip()==b"RNGSeed 4.2.0.66.69.31415"
-assert run(gen,"--version")[0].strip()==b"RNGSeed 4.2.0.66.69.31415"
+assert run(enc,"--version")[0].strip()==b"RNGSeed 4.2.0.66.69.31416"
+assert run(gen,"--version")[0].strip()==b"RNGSeed 4.2.0.66.69.31416"
 with tempfile.TemporaryDirectory() as tmp:
     p=pathlib.Path(tmp);r=random.Random(43)
     motifs=[r.randbytes(2048) for _ in range(12)]
@@ -34,7 +34,11 @@ with tempfile.TemporaryDirectory() as tmp:
     m=re.search(r"independent package (\d+) bytes; selected package (\d+) bytes; savings (\d+) bytes",log)
     assert m and int(m[2])<int(m[1]) and int(m[3])==int(m[1])-int(m[2])
     assert "AIO learned preference" in log
-    assert "AIO learned shared preference" in log
+    assert "AIO fast search" in log
+    assert log.count("Progress AIO test ")<=2*len(files)
+    assert log.count("Progress AIO shared test ")<=len(files)
+    assert log.count("Progress AIO dictionary profile ")<=1
+    assert "+chain" not in log and "full@" not in log
     assert "Progress AIO shared test" in log and "Progress AIO test" in log
     seeds=sorted(dest.glob("*.rngseed"));dictfile=dest/"shared.rngdict"
     assert len(seeds)==len(files) and len(list(dest.iterdir()))==len(files)+1
@@ -51,7 +55,7 @@ with tempfile.TemporaryDirectory() as tmp:
         previous_package=p/"previous"
         run(previous_enc,"--aio",previous_package,"--dict-limit-kib",64,"--level",6,"--memory",512,"--threads",2,"--",*files)
         old_total=sum(x.stat().st_size for x in previous_package.iterdir())
-        assert int(m[2])<=old_total
+        # Fast mode trades search breadth for time; it need not match the deep search.
         print("Previous 4.2.0.1 package:",old_total,"bytes; new:",m[2],"bytes")
     # Existing destination cannot be overwritten; repeat into a fresh folder.
     previous={x.name:x.read_bytes() for x in dest.iterdir()}
@@ -81,6 +85,7 @@ with tempfile.TemporaryDirectory() as tmp:
         results=list(pool.map(make,[p/"race",p/"race"]))
     assert sorted(x.returncode for x in results)==[0,1]
     assert len(list((p/"race").iterdir()))==2
+    assert b"AIO fast dictionary skipped: single file" in next(x.stderr for x in results if x.returncode==0)
     deep=make(p/"deep",["--exhaustive"]);assert deep.returncode==0,deep.stderr[-4000:]
     assert b"AIO test test.bin: auto@3+chain" in deep.stderr
     restored=p/"output.bin"
@@ -88,3 +93,18 @@ with tempfile.TemporaryDirectory() as tmp:
     assert restored.read_bytes()==f.read_bytes()
     assert not list(p.glob(".rngseed-tmp-*"))
     print("PASS concurrent same-output package race, exhaustive chain trial, complete restored file, private stage cleanup")
+
+# Exercise the bounded sampling branch on larger files.
+with tempfile.TemporaryDirectory() as tmp:
+    p=pathlib.Path(tmp);r=random.Random(31416);common=r.randbytes(5*1024*1024+32768)
+    files=[]
+    for i in range(2):
+        f=p/f"large{i}.bin";f.write_bytes(common+r.randbytes(16384*(i+1)));files.append(f)
+    dest=p/"out"
+    _,log=run(enc,"--aio",dest,"--level",6,"--dict-limit-kib",16,"--memory",512,"--threads",2,"--",*files)
+    assert log.count("Progress dictionary: sampled 4194304 /")==2
+    for f in files:
+        restored=p/(f.name+".restored")
+        run(gen,"--file",dest/(f.name+".rngseed"),"--dictionary",dest/"shared.rngdict","--output",restored)
+        assert restored.read_bytes()==f.read_bytes()
+    print("PASS bounded 4 MiB per-file dictionary mining on two >5 MiB inputs; full restoration checked")

@@ -292,9 +292,9 @@ Recipe script(const B& src,int level,const B& dict,const vector<uint32_t>& exter
  flush(n);
  if(out.size()>n+vsize(uint64_t(n)*16)){out.clear();appendv(out,uint64_t(n)*16);out.append(data,n);result.counts={};result.counts[LITERAL]=1;result.used_dict=false;}
  // Entire-window small-alphabet bit packing. A separate, independent candidate.
- array<int,256> ids;ids.fill(-1);string syms;bool small=true;
- for(char x:src){unsigned v=ubyte(x);if(ids[v]<0){if(syms.size()==16){small=false;break;}ids[v]=int(syms.size());syms+=x;}}
- if(small&&syms.size()>=2){
+ array<int,256> ids;ids.fill(-1);string syms;bool small_alphabet=true;
+ for(char x:src){unsigned v=ubyte(x);if(ids[v]<0){if(syms.size()==16){small_alphabet=false;break;}ids[v]=int(syms.size());syms+=x;}}
+ if(small_alphabet&&syms.size()>=2){
   unsigned w=syms.size()<=2?1:syms.size()<=4?2:4;
   string q(1,char(syms.size()));q+=syms;unsigned bits=0,acc=0;
   for(char x:src){acc|=unsigned(ids[ubyte(x)])<<bits;bits+=w;if(bits==8){q+=char(acc);bits=acc=0;}}
@@ -341,18 +341,22 @@ void build_raw_dictionary(const fs::path& dest,const vector<string>& sources,siz
  cerr<<"Progress dictionary: complete\n";
  cerr<<"Shared dictionary: "<<buffer.size()<<" bytes; SHA-256 "<<hexhash(hashbytes(buffer))<<"\n";
 }
-bool pack(istream& in,ostream& out,const string& name,uint64_t total,int level,const B& dict,const Options& opt,bool fast=false){
- if(opt.memory<128)fail("Pattern engine needs at least 128 MiB");
+vector<uint32_t> external_index(const B& dict,bool fast){
  vector<uint32_t> external;
  if(!dict.empty()){
   size_t slots=HASH_SIZE;
-  // A larger direct-mapped index substantially reduces collisions on large
-  // corpora. At most 16 MiB, with 4-byte-spaced anchors as in the old path.
   size_t stride=dict.size()<=4u*1024*1024?1:4;
   if(fast||stride==1)while(slots<(1u<<22)&&slots<dict.size()/stride)slots*=2;
   external.resize(slots);
   for(size_t j=0;j+8<=dict.size();j+=stride)external[anchor_hash(dict.data()+j)&(slots-1)]=uint32_t(j+1);
  }
+ return external;
+}
+bool pack(istream& in,ostream& out,const string& name,uint64_t total,int level,const B& dict,const Options& opt,bool fast=false,const vector<uint32_t>* cached_external=nullptr){
+ if(opt.memory<128)fail("Pattern engine needs at least 128 MiB");
+ vector<uint32_t> local;
+ if(!cached_external)local=external_index(dict,fast);
+ const auto& external=cached_external?*cached_external:local;
  write(out,"RNG\30",4);put(out,name.size());write(out,name.data(),name.size());put(out,total);
  out.put(dict.empty()?0:1);
  if(!dict.empty()){auto d=hashbytes(dict);write(out,reinterpret_cast<const char*>(d.data()),d.size());}

@@ -1,4 +1,4 @@
-"""Exercise the CLI operations used by the GUI queue, with 4.2.0.66.69.31415 binaries."""
+"""Exercise the CLI operations used by the GUI queue, with 4.2.0.66.69.31416 binaries."""
 import os
 from pathlib import Path
 import random
@@ -13,7 +13,7 @@ def run(*args,ok=True,cwd=None):
     assert (p.returncode==0)==ok,(args,p.stderr.decode(errors="replace"))
     return p
 for exe in (enc,gen):
-    assert run(exe,"--version").stdout.strip()==b"RNGSeed 4.2.0.66.69.31415"
+    assert run(exe,"--version").stdout.strip()==b"RNGSeed 4.2.0.66.69.31416"
 
 with tempfile.TemporaryDirectory() as tmp:
     p=Path(tmp)
@@ -67,5 +67,5 @@ with tempfile.TemporaryDirectory() as tmp:
     run(gen,"--verify","--file",jobs[-1][1],"--dictionary",dictionary)
     for original,content in data.items():assert original.read_bytes()==content
     assert not list(p.rglob(".rngseed-tmp-*"))
-    print("PASS 4.2.0.66.69.31415 CLI compatibility, many-to-one dictionary, four individual fast short seeds with printable strings, Unicode paths, preserved existing seed, original filename restore, collision failure and later success, verification")
+    print("PASS 4.2.0.66.69.31416 CLI compatibility, many-to-one dictionary, four individual fast short seeds with printable strings, Unicode paths, preserved existing seed, original filename restore, collision failure and later success, verification")
     print("4 seeds:",sum(seed.stat().st_size for _,seed in jobs),"bytes total (external dictionary excluded)")

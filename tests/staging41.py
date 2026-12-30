@@ -18,7 +18,7 @@ def run(*args, ok=True):
     assert (proc.returncode == 0) == ok, (args, proc.returncode, msg)
     return proc.stdout, msg
 for exe in (enc, gen):
-    assert run(exe, "--version")[0].strip() == b"RNGSeed 4.2.0.66.69.31415"
+    assert run(exe, "--version")[0].strip() == b"RNGSeed 4.2.0.66.69.31416"
 with tempfile.TemporaryDirectory() as scratch:
     p = pathlib.Path(scratch)
     stale = p / ".rngseed-tmp-stale"
@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory() as scratch:
     ]:
         _, log = run(enc, source, level, "--threads", 4, "--memory", 1024,
                      "--progress", "--file", seed, *options)
-        assert "RNGSeed 4.2.0.66.69.31415 (pattern engine; unique-stage publication)" in log
+        assert "RNGSeed 4.2.0.66.69.31416 (pattern engine; unique-stage publication)" in log
         assert "Publishing verified seed" in log
         assert seed.read_bytes()[:4] in (b"RNG\x17", b"RNG\x18")
         run(gen, "--verify", "--file", seed)

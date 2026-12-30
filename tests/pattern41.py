@@ -8,8 +8,8 @@ def run(*args,ok=True):
     p=subprocess.run([str(x) for x in args],capture_output=True,timeout=240)
     assert (p.returncode==0)==ok,(args,p.stderr.decode(errors="replace")[-3000:])
     return p.stdout,p.stderr.decode(errors="replace")
-assert run(enc,"--version")[0].strip()==b"RNGSeed 4.2.0.66.69.31415"
-assert run(gen,"--version")[0].strip()==b"RNGSeed 4.2.0.66.69.31415"
+assert run(enc,"--version")[0].strip()==b"RNGSeed 4.2.0.66.69.31416"
+assert run(gen,"--version")[0].strip()==b"RNGSeed 4.2.0.66.69.31416"
 r=random.Random(41)
 def words32(n,mode):
     x=0x12345678; b=bytearray()

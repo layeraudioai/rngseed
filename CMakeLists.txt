@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.26)
 # CMake allows up to four numeric components; the product version is in version.hpp.
 project(rngseed VERSION 4.2.0.66 LANGUAGES CXX)
-set(RNGSEED_FULL_VERSION "4.2.0.66.69.31415")
+set(RNGSEED_FULL_VERSION "4.2.0.66.69.31416")
 set(CMAKE_CXX_STANDARD 17)
 if(NOT MSVC)
  set(CMAKE_CXX_FLAGS "-O6 -Wall --static -s")

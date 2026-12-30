@@ -127,6 +127,87 @@ void publish_package(const fs::path& src,const fs::path& dest){
  (void)src;fail("Atomic no-overwrite directory publication is unavailable on this platform");
 #endif
 }
+// Fast AIO does not invoke the public encoder recursively. It compares
+// short sample recipes, writes only the best predicted full-file candidate(s)
+// and retains the original SHA-256 envelope semantics.
+struct Probe {double pattern=1.0,standard=1.0;};
+int quick_level(int l){return min(l,5);}
+Probe probe(const Source& src,int level){
+ if(!src.size)return {0,0};
+ const uint64_t span=min<uint64_t>(65536,src.size);
+ unsigned windows=src.size<=span?1:src.size<=span*2?2:4;
+ ifstream f(src.input,ios::binary);if(!f)fail("Cannot sample AIO file");
+ uint64_t input=0,patterns=0,standard=0;
+ for(unsigned j=0;j<windows;++j){
+  uint64_t offset=windows==1?0:((src.size-span)/(windows-1))*j;
+  offset-=offset%8;
+  B data(size_t(span),0);f.clear();f.seekg(static_cast<streamoff>(offset));read(f,data.data(),data.size());
+  auto r=pat::script(data,level,{}, {},true);
+  B tmp(ZSTD_compressBound(max(data.size(),r.bytes.size())));
+  auto z=ZSTD_compress(tmp.data(),tmp.size(),r.bytes.data(),r.bytes.size(),level>=9?3:1);
+  patterns+=min<uint64_t>(r.bytes.size(),ZSTD_isError(z)?r.bytes.size():z+pat::vsize(r.bytes.size()));
+  auto c=quick_level(level);
+  z=c?ZSTD_compress(tmp.data(),tmp.size(),data.data(),data.size(),1+(c-1)*18/11):data.size();
+  standard+=min<uint64_t>(data.size(),ZSTD_isError(z)?data.size():z);
+  input+=data.size();
+ }
+ return {double(patterns)/input,double(standard)/input};
+}
+void quick_write(const Source& src,const fs::path& out,const Trial& t,const Settings& s){
+ ifstream in(src.input,ios::binary);ofstream o(out,ios::binary);
+ if(!in||!o)fail("Cannot open AIO private seed stage");
+ auto name=src.input.filename().u8string();
+ if(t.codec=="patterns-fast")pat::pack(in,o,name,src.size,t.level,{},s.opt,true);
+ else{
+  // Same v23 envelope as the ordinary encoder, with the trusted original
+  // digest written before streaming the inner v14 seed. Final decoding
+  // verifies both digests against the initially hashed source.
+  write(o,"RNG\27",4);put(o,name.size());write(o,name.data(),name.size());put(o,src.size);put(o,src.size);
+  const char* hash=reinterpret_cast<const char*>(src.hash.data());
+  write(o,hash,32);write(o,hash,32);
+  auto mc=crc(~0u,hash,32);putcrc(o,~crc(mc,hash,32));
+  pack(in,o,name,src.size,t.level,t.codec,s.opt);
+ }
+ o.close();if(!o)fail("AIO seed write failed");
+}
+void independent_fast(Source& src,const fs::path& dir,const Settings& s,Scores& learned){
+ auto& profile=learned[src.stats.group];
+ const int level=quick_level(s.level);
+ Trial pattern{"patterns-fast",s.level,false},standard{level?"zstd":"raw",level,false};
+ // Tiny/empty files need no sampled full-file tournament.
+ auto q=probe(src,s.level);
+ cerr<<"AIO sample "<<src.input.filename().u8string()<<": pattern "<<q.pattern<<", "<<standard.codec<<" "<<q.standard<<" estimated ratios\n";
+ auto estimate=[&](const Trial& t,double ratio){
+  auto it=profile.find(t.key());if(it==profile.end())return ratio;
+  double prior=it->second.mean();return ratio*0.85+prior*0.15;
+ };
+ double p=estimate(pattern,q.pattern),z=estimate(standard,q.standard);
+ // If both estimates are incompressible, conventional Zstd/raw is cheaper
+ // than a full procedural scan. For near ties test at most one challenger.
+ bool choose_pattern=p<z || (p==z&&src.size<256);
+ if(q.pattern>=0.98&&q.standard>=0.98&&src.size>=256)choose_pattern=false;
+ Trial first=choose_pattern?pattern:standard,second=choose_pattern?standard:pattern;
+ auto target=dir/src.seed;bool have=false;
+ auto evaluate=[&](const Trial& t){
+  Stage stage(dir.parent_path());cerr<<"Progress AIO test "<<src.input.filename().u8string()<<": "<<t.key()<<"\n";
+  try{
+   quick_write(src,stage.path,t,s);
+   auto bytes=fs::file_size(stage.path);
+   auto& v=profile[t.key()];v.sum+=double(bytes)/double(max<uint64_t>(src.size,1));++v.n;
+   if(!have||bytes<src.best){replace_private(stage.path,target);src.best=bytes;src.choice=t.key();have=true;}
+  }catch(const exception& e){cerr<<"AIO fast trial failed: "<<e.what()<<"\n";}
+ };
+ if(!profile.empty())cerr<<"AIO learned preference for "<<src.stats.group<<": "<<first.key()<<" (sample + previous observations)\n";
+ evaluate(first);
+ bool close_scores=min(p,z)>0&&max(p,z)<=min(p,z)*1.10;
+ bool useful=min(q.pattern,q.standard)<0.98;
+ if(!have||(close_scores&&useful&&src.best>128))evaluate(second);
+ if(!have)evaluate({"raw",0,false});
+ if(!have)fail("No AIO seed for "+src.input.u8string());
+ // Winning package is independently decoded and checked once at publication.
+ cerr<<"AIO independent winner: "<<src.choice<<" = "<<src.best<<" bytes\n";
+}
+
 void independent(Source& src,const fs::path& dir,const Settings& s,Scores& learned){
  auto& profile=learned[src.stats.group];
  vector<Trial> trials;set<string> keys;
@@ -205,46 +286,58 @@ void run_aio(const vector<string>& a){
  Stage workspace(dest.parent_path());auto base=workspace.dir/"independent";fs::create_directory(base);
  cerr<<"AIO lossless optimizer: "<<files.size()<<" files; level "<<s.level<<"; dictionary cap "<<s.kib<<" KiB\n";
  cerr<<"AIO measures complete seed and dictionary bytes; preprocessing disabled\n";
+ cerr<<(s.exhaustive?"AIO exhaustive search: full codec and dictionary trials":"AIO fast search: bounded samples, one or two full encodes per file (raw recovery only if needed), one dictionary profile")<<"\n";
  pat::trainer::Table empty;auto empty_blob=pat::trainer::serialize(empty);save_dict(base/"shared.rngdict",empty,empty_blob);
  Scores learned;uint64_t baseline=empty_blob.size();size_t index=0;
  for(auto& src:files){
   cerr<<"Progress AIO independent "<<++index<<"/"<<files.size()<<": "<<src.stats.group<<" entropy="<<src.stats.entropy<<" repeated="<<src.stats.repeat<<"\n";
-  independent(src,base,s,learned);baseline=plus(baseline,src.best);
+  if(s.exhaustive)independent(src,base,s,learned);else independent_fast(src,base,s,learned);
+  baseline=plus(baseline,src.best);
  }
  auto best=base;uint64_t best_total=baseline;size_t best_patterns=0,best_shared=0;
  cerr<<"AIO independent package: "<<baseline<<" bytes (including empty dictionary)\n";
  // Mine once, then compare smaller ranked prefixes of the same table.
- auto table=pat::trainer::train(paths,s.kib*1024);
+ pat::trainer::Table table;
+ const bool train=s.exhaustive||(files.size()>1&&any_of(files.begin(),files.end(),[](const Source& f){return f.best>128;}));
+ if(train){
+  size_t scan_budget=s.exhaustive?0:max<size_t>(128u*1024,min<size_t>(4u*1024*1024,64u*1024*1024/files.size()));
+  if(scan_budget)cerr<<"AIO fast dictionary: up to "<<scan_budget<<" sampled bytes per file\n";
+  table=pat::trainer::train(paths,s.kib*1024,scan_budget);
+ }else cerr<<"AIO fast dictionary skipped: single file or all independent seeds are already compact; use Exhaustive to search anyway\n";
  // Keep just content digests of tried dictionary profiles, rather than
  // retaining a serialized copy of every candidate in memory.
  auto fingerprint=[](const string& bytes){Sha256 hash;hash.add(bytes.data(),bytes.size());return hash.finish();};
  set<Sha256::Digest> tested;tested.insert(fingerprint(empty_blob));
  // Compare fractions of the actual learned size, not merely the user cap:
  // a 20 KiB table under a 1 MiB cap should still get small-table trials.
- size_t full_size=fit(table,s.kib*1024).size();
- vector<size_t> caps={full_size,max<size_t>(64,full_size/2),max<size_t>(64,full_size/4),max<size_t>(64,full_size/16)};
+ auto full_blob=fit(table,s.kib*1024);
+ size_t full_size=full_blob.size();
+ vector<size_t> caps={full_size};
+ if(s.exhaustive){caps.push_back(max<size_t>(64,full_size/2));caps.push_back(max<size_t>(64,full_size/4));caps.push_back(max<size_t>(64,full_size/16));}
  if(s.exhaustive){caps.push_back(max<size_t>(64,full_size/4*3));caps.push_back(max<size_t>(64,full_size/8));}
  for(auto& cap:caps)cap=min(cap,full_size);
  sort(caps.begin(),caps.end(),greater<size_t>());caps.erase(unique(caps.begin(),caps.end()),caps.end());
  for(auto cap:caps){
-  auto blob=fit(table,cap);
+  auto blob=cap==full_size?move(full_blob):fit(table,cap);
   if(table.lengths.empty()||!tested.insert(fingerprint(blob)).second)continue;
   auto trial=workspace.dir/("dictionary-"+to_string(cap));fs::create_directory(trial);
   auto dict=trial/"shared.rngdict";save_dict(dict,table,blob);
   uint64_t sum=blob.size();size_t shared=0;Scores shared_learning;size_t shared_index=0;
+  auto fast_index=pat::external_index(table.pool,true);
   cerr<<"Progress AIO dictionary profile "<<cap<<" byte target: "<<blob.size()<<" stored bytes, "<<table.lengths.size()<<" patterns\n";
   for(const auto& src:files){
    uint64_t smallest=src.best;auto target=trial/src.seed;bool used_winner=false;
    cerr<<"Progress AIO shared file "<<++shared_index<<"/"<<files.size()<<": "<<src.input.filename().u8string()<<"\n";
+   if(!s.exhaustive&&src.best<=128){fs::copy_file(base/src.seed,target);sum=plus(sum,src.best);continue;}
    auto& profile=shared_learning[src.stats.group];
    vector<SharedMode> modes;set<string> mode_keys;
    auto add=[&](int level,bool fast){SharedMode m{level,fast};if(mode_keys.insert(m.key()).second)modes.push_back(m);};
    int full=s.exhaustive?s.level:min(s.level,12);
-   add(s.level,true);add(full,false);
+   add(s.level,true);if(s.exhaustive)add(full,false);
    if(s.exhaustive&&s.level>1){add(s.level/2,false);add(s.level/2,true);}
    // Use the previous files' relative savings to suggest one extra level
    // for the most useful mode; do not skip the original 4.2.0.1 candidates.
-   if(!profile.empty()&&s.level>1){
+   if(s.exhaustive&&!profile.empty()&&s.level>1){
     auto learned_best=min_element(profile.begin(),profile.end(),
       [](const auto& a,const auto& b){return a.second.mean()<b.second.mean();});
     if(learned_best->second.mean()<1.0){
@@ -265,12 +358,12 @@ void run_aio(const vector<string>& a){
      cerr<<"Progress AIO shared test "<<src.input.filename().u8string()<<": "<<mode.key()<<"\n";
      ifstream in(src.input,ios::binary);ofstream out(candidate,ios::binary);
      if(!in||!out)fail("Cannot open shared candidate");
-     bool used=pat::pack(in,out,src.input.filename().u8string(),src.size,mode.level,table.pool,s.opt,mode.fast);
+     bool used=pat::pack(in,out,src.input.filename().u8string(),src.size,mode.level,table.pool,s.opt,mode.fast,mode.fast?&fast_index:nullptr);
      out.close();in.close();if(!out)fail("Cannot write shared candidate");
      auto n=fs::file_size(candidate);
      cerr<<"AIO shared "<<src.input.filename().u8string()<<" "<<mode.key()<<": "<<n<<" bytes"<<(used?"":" (no references)")<<"\n";
      if(used&&n<smallest){
-      Options opt=s.opt;opt.dictionary=dict;verify(candidate,src,opt);
+      if(s.exhaustive){Options opt=s.opt;opt.dictionary=dict;verify(candidate,src,opt);}
       replace_private(candidate,target);smallest=n;used_winner=true;winner=mode;
      }
      auto& score=profile[mode.key()];
@@ -281,7 +374,7 @@ void run_aio(const vector<string>& a){
    for(const auto& mode:modes)evaluate(mode);
    // A measured shared winner gets one extra lower level and, if it was
    // capped, the requested full level. Retain only verified strict wins.
-   if(used_winner&&smallest>128&&s.level>1){
+   if(s.exhaustive&&used_winner&&smallest>128&&s.level>1){
     vector<SharedMode> refine={{s.level/2,winner.fast},{s.level,winner.fast}};
     for(const auto& mode:refine)if(mode_keys.insert(mode.key()).second)evaluate(mode);
    }
